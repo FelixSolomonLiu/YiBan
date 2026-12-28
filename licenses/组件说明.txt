@@ -1,13 +1,13 @@
-﻿译伴 1.0　|　第三方组件与模型
+译伴 2.0　|　第三方组件与模型
 
-程序目录下的 app 文件夹包含应用源代码以及 Windows 启动器的 C# 源文件。模型只用于本机推理。
+应用源码和构建脚本见 https://github.com/FelixSolomonLiu/YiBan/tree/v2.0.0 。模型只用于本机推理。
 
 语音识别
 OpenAI Whisper base.en / small.en，MIT 许可，使用 SYSTRAN 转换的 CTranslate2 格式。
 https://github.com/openai/whisper
 https://huggingface.co/Systran/faster-whisper-base.en
 https://huggingface.co/Systran/faster-whisper-small.en
-使用 faster-whisper 1.2.1 的 feature_extractor.py 以及随其发布的 Silero VAD v6 模型。
+采用随 faster-whisper 1.2.1 发布的 Silero VAD v6 模型。音频特征提取由 C++ 实现。
 https://github.com/SYSTRAN/faster-whisper
 https://github.com/snakers4/silero-vad
 许可文本见 Whisper.txt、faster-whisper.txt、Silero-VAD.txt。
@@ -22,24 +22,22 @@ https://creativecommons.org/licenses/by/4.0/
 保留原模型和分词器，省略未使用的 Stanza 分句数据，使用程序自己的分句与标点处理。原作者说明见 models/en-zh/README.md。许可文本见 CC-BY-4.0.txt。
 
 界面及运行时
-Qt 6.9.3、PySide6 Essentials 6.9.3 与 Shiboken6 6.9.3 使用独立动态链接库，按 LGPL v3 使用。保留替换、修改调试这些库的权利，详见 LGPL-3.0.txt 与 GPL-3.0.txt。
+Qt 6.9.3 的 Qt Core、Gui、Widgets、Svg 及 Windows、ICO 插件以动态库形式随附，按 LGPL v3 使用。
+用户可以替换这些库并调试修改后的版本。许可见 LGPL-3.0.txt 和 GPL-3.0.txt。
+对应版本的 Qt 源代码、构建工具及说明可在以下地址获得。
 https://download.qt.io/archive/qt/6.9/6.9.3/submodules/
-https://code.qt.io/cgit/pyside/pyside-setup.git/?h=6.9.3
-https://pypi.org/project/PySide6-Essentials/6.9.3/
-Python 3.12.10 嵌入式运行时的授权在 runtime/LICENSE.txt。Windows 运行库由原供应者提供。
-https://www.python.org/downloads/release/python-31210/
+https://code.qt.io/cgit/qt/qtbase.git/?h=v6.9.3
+https://code.qt.io/cgit/qt/qtsvg.git/?h=v6.9.3
+Windows 运行库由 Microsoft 提供。WASAPI 和 Windows OCR 为操作系统组件。
+安装程序由 Inno Setup 6 生成，参见 Inno-Setup.txt。
 
-音频、文字识别与推理
-PyAudioWPatch 和 PortAudio 取回所选设备的播放声音。授权见 PyAudioWPatch.txt、PortAudio.txt。
-https://github.com/s0d3s/PyAudioWPatch
-https://www.portaudio.com/
-SoXR 1.2.0 和 libsoxr 使用 LGPL 2.1 或更高版本，见 runtime/site/soxr-1.2.0.dist-info/licenses 及 LGPL-2.1-full.txt。
-https://github.com/dofuuz/python-soxr
-https://sourceforge.net/projects/soxr/
-Windows OCR 由微软 Windows 系统提供，通过 Python/WinRT 调用。
-https://github.com/pywinrt/pywinrt
-CTranslate2 4.9.0（MIT），SentencePiece 0.2.3 和 Hugging Face Tokenizers 0.23.3（Apache 2.0）。Apache 2.0 全文见 SentencePiece.txt。
-https://github.com/OpenNMT/CTranslate2
-https://github.com/google/sentencepiece
-https://github.com/huggingface/tokenizers
-NumPy、ONNX Runtime、Packaging、typing_extensions 及 WinRT 等组件的许可及声明见 runtime/site 下各组件目录。
+推理与分词
+CTranslate2 4.9.0（MIT），见 CTranslate2.txt。使用随它分发的 Intel OpenMP 运行库 libiomp5md.dll。
+https://github.com/OpenNMT/CTranslate2/tree/v4.9.0
+https://www.intel.com/content/www/us/en/developer/articles/license/end-user-license-agreement.html
+CTranslate2 头文件所用 half 和 nlohmann/json 的许可见 half.txt 和 nlohmann-json.txt。
+SentencePiece 0.2.1（Apache 2.0）静态链接。许可及其第三方声明见 SentencePiece*.txt。
+https://github.com/google/sentencepiece/tree/v0.2.1
+ONNX Runtime 1.31.1（MIT）用于 Silero VAD。随安装包附带 ONNXRuntime.txt 和 ONNXRuntime-ThirdPartyNotices.txt。
+https://github.com/microsoft/onnxruntime/tree/v1.31.1
+所有模型和本机 DLL 的来源见源码 tools/artifacts.json。仅提取需要的模型或原生库，无须 Python 解释器。

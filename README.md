@@ -1,12 +1,19 @@
-<p align="center"><img src="app/logo.png" width="76" alt="译伴图标"></p>
+<p align="center"><img src="assets/logo.png" width="76" alt="译伴图标"></p>
 
-<h1 align="center">译伴 · YiBan</h1>
+<h1 align="center">译伴 · YiBan 2.0</h1>
 
-<p align="center">在 Windows 上看英文视频、读英文网页。双语字幕和框选翻译都在电脑上运行。</p>
+<p align="center">C++20 原生 Windows 应用。看英文视频、读英文网页。双语字幕和框选翻译都在电脑上运行。</p>
 
 <p align="center"><a href="https://github.com/FelixSolomonLiu/YiBan/releases/latest"><strong>下载 Windows x64 版</strong></a>　·　<a href="#从源码构建">从源码构建</a>　·　<a href="https://github.com/FelixSolomonLiu/YiBan/issues">反馈问题</a></p>
 
 <p align="center"><img src="docs/main.png" width="550" alt="视频声音模式的主界面与字幕样式预览"></p>
+
+## 2.0 有什么变化
+
+- 用 C++20 重写桌面程序，使用 Qt 6 界面、原生 WASAPI 播放回环和 C++/WinRT 屏幕文字识别。应用不再需要 Python、PySide 或 .NET 启动器。
+- 音频采集和模型推理分别运行在后台线程。语音片段按停顿切分，先显示草稿，停顿后校正。跟不上实时速度时优先保留整句，积压过多时会跳过旧片段。
+- 默认用 CPU INT8 推理。空闲时不打开音频设备，停止视频翻译后立即关闭回环。推理队列闲置 45 秒后释放模型，下次使用时会重新加载。
+- 安装目录、快捷方式和偏好设置与 [1.0 版](https://github.com/FelixSolomonLiu/YiBan/releases/tag/v1.0.0) 分开。两版可以同时保留，请一次运行一个版本，以免争用全局快捷键。
 
 ## 开始使用
 
@@ -31,50 +38,53 @@
 
 <p align="center"><img src="docs/reader.png" width="440" alt="英文图书馆介绍和对应的中文翻译"></p>
 
-也可以直接在**文本翻译**页输入或手动粘贴英文。程序不会后台监听剪贴板。
+也可以直接在**文本翻译**页输入或手动粘贴英文。程序不会后台监听剪贴板。一次最多处理 24,000 个字符。
 
 ## 译文来自哪里
 
 | 步骤 | 本机组件 | 对应代码 |
 | --- | --- | --- |
-| 英文转简体中文 | [Helsinki-NLP 的 OPUS-MT](https://github.com/Helsinki-NLP/Opus-MT)，使用 [Argos Translate](https://github.com/argosopentech/argospm-index) 的英中 1.9 模型包，由 SentencePiece 分词、CTranslate2 推理。常见网页按钮另有内置词表。 | [translate.py](app/translate.py) |
-| 声音转英文 | WASAPI 播放回环、Silero VAD 和 [OpenAI Whisper](https://github.com/openai/whisper)。快速与精细模式使用 SYSTRAN 转换的 [base.en](https://huggingface.co/Systran/faster-whisper-base.en) 和 [small.en](https://huggingface.co/Systran/faster-whisper-small.en)。 | [listen.py](app/listen.py) |
-| 画面转英文 | Windows OCR，使用系统的英语识别组件 | [reader.py](app/reader.py) |
+| 英文转简体中文 | [Helsinki-NLP 的 OPUS-MT](https://github.com/Helsinki-NLP/Opus-MT)，使用 [Argos Translate](https://github.com/argosopentech/argospm-index) 的英中 1.9 模型包，由 SentencePiece 分词、CTranslate2 推理。常见网页按钮另有内置词表。 | [engine.cpp](src/engine.cpp) |
+| 声音转英文 | WASAPI 播放回环、Silero VAD 和 [OpenAI Whisper](https://github.com/openai/whisper)。快速与精细模式使用 SYSTRAN 转换的 [base.en](https://huggingface.co/Systran/faster-whisper-base.en) 和 [small.en](https://huggingface.co/Systran/faster-whisper-small.en)。 | [audio.cpp](src/audio.cpp) · [segments.cpp](src/segments.cpp) · [engine.cpp](src/engine.cpp) |
+| 画面转英文 | Windows OCR，使用系统的英语识别组件 | [reader.cpp](src/reader.cpp) |
 
 ## 隐私与使用边界
 
 - 语音、屏幕文字和译文在本地处理。应用不调用在线翻译服务，不打开麦克风，也不把录音和截图写入文件。
-- 历史列表保留本次运行中最近的 120 条记录。退出后清空。字号、播放设备等偏好保存在 `%LOCALAPPDATA%\YiBanLive\settings.json`。
+- 历史列表保留本次运行中最近的 120 条记录。退出后清空。字号、播放设备等偏好保存在 `%LOCALAPPDATA%\YiBan\preferences.ini`。
 - 按播放设备采集混合声音，其他应用也可能被听到。切换耳机后请重新选择设备并开始翻译。
 - 框选模式固定读取屏幕坐标，不修改网页结构。切换到其他应用前可暂停。两种实时模式一次运行一种。
 - 支持英语到简体中文。噪声、口音、专有名词、多栏排版和小字号都可能带来错误。部分受保护内容无法采集。独占全屏可能遮挡浮窗。
 
 ## 从源码构建
 
-在 Windows x64 上使用 **64 位 Python 3.12**、pip 和系统的 .NET Framework 4.x C# 编译器。生成安装包还需要 [Inno Setup 6](https://jrsoftware.org/isdl.php)。运行环境建议使用 Windows 11，网页模式需要系统已安装英语 OCR。
+需要 Windows x64、PowerShell 7.2 以上、Visual Studio 2022 或 Build Tools 的 C++ 桌面开发工作负载（含 MSVC v143、CMake、Ninja 和 Windows 10/11 SDK）。建议使用 Windows 11。网页翻译和 OCR 测试需要系统的英语 OCR 组件。制作安装包还需要 [Inno Setup 6](https://jrsoftware.org/isdl.php)。
 
 ```powershell
 git clone https://github.com/FelixSolomonLiu/YiBan.git
 Set-Location YiBan
-py -3.12 tools/build.py
+pwsh -File .\tools\build.ps1
 & ".\build\YiBan\译伴.exe"
 ```
 
-首次构建需联网。脚本校验 [依赖的版本和 SHA-256](requirements.txt) 以及 [模型和 Python 运行时的 SHA-256](tools/artifacts.json)，再到临时目录安装依赖。下载缓存位于 `.cache`，模型不会提交到 Git。发布目录为 `build\YiBan`，移动时请保留整个目录。重新构建前先将旧发布目录移走。
+第一次构建会下载并校验 [21 项依赖和模型文件](tools/artifacts.json) 的 SHA-256。下载缓存保存在 `.cache`，本机 SDK 和模型放在 `.deps`。使用 Qt 官方二进制 SDK，静态编译 SentencePiece。CTranslate2、ONNX Runtime 和 Silero 的官方发行包作为归档使用，只读取原生 DLL、模型和许可文件。无需安装 Python 或 pip。
 
-若需要同时生成安装包，首次构建时把构建命令改为 `py -3.12 tools/build.py --installer`。已有构建目录时，可以直接使用 Inno Setup 编译 [tools/setup.iss](tools/setup.iss)，输出位于 `dist`。
+[构建脚本](tools/build.ps1) 运行 CMake、原生测试并生成 `build\YiBan`。移动程序时请保留整个目录。再次打包前请先移走已有的 `build\YiBan`。加 `-SkipPrepare` 可复用已准备好的 SDK。加 `-Installer` 会在 `dist` 生成安装包。Inno Setup 编译器可位于当前用户默认安装目录或 PATH。
 
 ### 测试
 
 ```powershell
-py -3.12 -m unittest discover -s tests
-& ".\build\YiBan\runtime\python.exe" -B -X utf8 tests/smoke.py
+& ".\build\run\native_tests.exe"
+& ".\build\run\desktop_tests.exe"
+$wav = (Resolve-Path ".\sample.wav").Path
+& ".\build\run\native_tests.exe" $wav
+& ".\build\run\native_tests.exe" --precise $wav
 ```
 
-第一条命令测试英文分句、标题分离、长行处理和取消行为。第二条使用构建出的运行环境，验证本地翻译、内存图片 OCR、语音活动检测和两套语音模型加载。可以向第二条命令附加一段 16 kHz 单声道、16 位 PCM 的英文 WAV 路径来测试识别与翻译。
+- 原生测试覆盖分句、按钮词表、网址、短句重复、内存图片英文 OCR、英中翻译、静音检测和模型加载。另可传入一组绝对路径的 16 kHz 单声道、16 位 PCM 英文 WAV 文件，自备音频。计时包含预热后的语音识别和整句翻译，不含等待说话、分段和界面绘制。
+- 桌面测试需要已解锁的交互桌面和英语 OCR。它在屏幕上显示程序自己的测试卡片，检查文本输入、历史记录、网页选区、暂停恢复和停止。请先退出正在运行的译伴。也可以给构建脚本加 `-DesktopTest`。
+- 验证音频回环时，播放包含清晰英文人声的视频，按 Ctrl + F8，核对字幕及本次记录。Ctrl + F10 暂停后不应继续采集，Ctrl + F11 应关闭浮窗并返回。
 
 ## 许可
 
-本项目原创代码以 [MIT](LICENSE) 发布。第三方软件、模型及其许可独立保留。英中模型来自 OPUS-MT，原模型按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 许可使用。作者为 Jörg Tiedemann 和 Santhosh Thottingal。模型包未包含无需使用的 Stanza 分句数据，程序使用自己的分句逻辑。
-
-[feature_extractor.py](app/feature_extractor.py) 来自 SYSTRAN 的 [faster-whisper 1.2.1](https://github.com/SYSTRAN/faster-whisper)，保留[上游 MIT 许可](licenses/faster-whisper.txt)。详见[第三方组件与模型说明](licenses/组件说明.txt)和 [licenses](licenses) 目录。
+本项目原创代码以 [MIT](LICENSE) 发布。第三方软件和模型分别适用其原有许可。英中模型是 Jörg Tiedemann 和 Santhosh Thottingal 的 OPUS-MT，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用。保留模型、分词器和说明，省略未使用的 Stanza 数据，程序自行处理分句与标点。详见[组件与模型说明](licenses/组件说明.txt)和 [licenses](licenses) 目录。Qt 6.9.3 采用 LGPL v3 动态链接，可替换对应 DLL。

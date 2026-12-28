@@ -20,3 +20,6 @@ __pycache__/
 *.part
 settings.json
 Thumbs.db
+/.deps/
+/.vs/
+/out/
