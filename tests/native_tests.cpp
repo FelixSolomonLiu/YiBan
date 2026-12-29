@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QPainter>
+#include <QRegularExpression>
 #include <QElapsedTimer>
 #include <future>
 #include <windows.h>
@@ -28,6 +29,21 @@ int main(int argc,char** argv) try{
     auto sentence=engine.sentence("The meeting will start at 9 tomorrow morning.");
     std::cout<<sentence.toStdString()<<std::endl;
     require(sentence.contains("明天") && sentence.contains("会议"),"translation");
+    // Ensure repeated-clause input does not trigger runaway Hanzi loop output.
+    auto loopCheck=engine.sentence("Sometimes, atoms act like solid particles, or a lot like billiard balls bouncing off each other, or bouncing off each other.");
+    static const QRegularExpression hanLoop("([\\x{3400}-\\x{9fff}]{2,6})(?:[\\x{3400}-\\x{9fff}]{0,2}\\1){2,}");
+    require(!loopCheck.contains(hanLoop),"no Hanzi loop");
+    // Dogfood 2.2 regressions: curly quotes, unit pass-through, code skip, overlap merge, numeric false positives.
+    auto curly=engine.sentence(QString::fromUtf8("\u201cI can\u2019t recommend this architecture enough,\u201d Dr. Reed said at 9:30 a.m."));
+    require(curly.contains("推荐") && !curly.contains("：。"),"curly quotes & punctuation");
+    require(engine.sentence("1.2 s")=="1.2 s" && engine.sentence("0.8 s")=="0.8 s","metric unit passthrough");
+    require(engine.sentence("curl -X POST https://api.example.org/v2/translate").startsWith("curl -X POST"),"code passthrough");
+    require(!engine.sentence("1 cold atom at a time",false,true).contains("〔请核对原文〕"),"spoken single digit");
+    require(!engine.sentence("Salute zero.",false,true).contains("〔请核对原文〕"),"spoken zero");
+    require(!engine.sentence("Left Column: Departure time is 09:30 a.m. from Platform 17.").contains("〔请核对原文〕"),"leading zero time");
+    require(!engine.sentence("- Plan fee: $19.99/mo (refund: -$10.20, discount: 15%)").contains("〔请核对原文〕"),"currency plan fee");
+    require(!engine.sentence("Use Ctrl+F8 for video, Ctrl+F9 for web, Ctrl+F10 to pause, Ctrl+F11 to stop.").contains("〔请核对原文〕"),"hotkey help text");
+    require(Engine::mergeOverlap("gravity makes it tough to","to study these little atoms")=="study these little atoms","overlap merge");
     QImage image(590,100,QImage::Format_RGB32);
     image.fill(Qt::white);
     QPainter p(&image);

@@ -5,6 +5,11 @@
 #include <QPushButton>
 #include <QTextBrowser>
 #include <QTimer>
+#include <QElapsedTimer>
+#include <QPropertyAnimation>
+#include <QGraphicsOpacityEffect>
+#include <QVariantAnimation>
+#include <deque>
 #include <functional>
 
 namespace yiban {
@@ -36,45 +41,135 @@ struct Style {
     int px=26;
     int opacity=82;
     bool finalOnly=false;
+    bool twoLine=true;
+    bool clickThrough=false;
+    bool hasSavedPos=false;
+    QPoint savedPos{};
 };
 struct Controls {
     Action pause, stop, select, history, save;
+    Action addTerm={}, reload={};
 };
+class SiriWave:public QWidget {
+    QTimer frameTimer;
+    float targetAmp=0.0f, currentAmp=0.06f, phase=0.0f;
+    bool paused=false, hovered=false, active=false;
+    Action clicked;
+public:
+    explicit SiriWave(QWidget* parent=nullptr, Action onClick={});
+    void setLevel(float peak);
+    void setPaused(bool value);
+    void setActive(bool value);
+    void setClickHandler(Action onClick) { clicked=std::move(onClick); }
+protected:
+    void paintEvent(QPaintEvent*) override;
+    void enterEvent(QEnterEvent*) override;
+    void leaveEvent(QEvent*) override;
+    void showEvent(QShowEvent*) override;
+    void hideEvent(QHideEvent*) override;
+    void mousePressEvent(QMouseEvent*) override;
+};
+
+class RescueChip:public QWidget {
+    Action restore;
+public:
+    explicit RescueChip(Action onRestore);
+    void placeNear(const QRect& anchor);
+protected:
+    void paintEvent(QPaintEvent*) override;
+    void mousePressEvent(QMouseEvent*) override;
+};
+
+class RegionOutline:public QWidget {
+    QString badge;
+    QRect activeArea;
+    int dragCorner=-1;
+    QPoint dragOrigin;
+    QRect startRect;
+    std::function<void(QRect)> resized;
+    int hitCorner(const QPoint& pos) const;
+public:
+    RegionOutline();
+    void showArea(QRect area, QString labelText={});
+    void setOnResize(std::function<void(QRect)> cb) { resized=std::move(cb); }
+protected:
+    void paintEvent(QPaintEvent*) override;
+    void mousePressEvent(QMouseEvent*) override;
+    void mouseMoveEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
+};
+
 class Float:public QWidget {
-    bool web,paused=false,hasText=false,provisional=false;
+    bool web,paused=false,hasText=false,provisional=false,syncedWeb=false;
+    QString syncBadgeText;
     bool protectedCapture=false;
+    bool scanning=false;
     quint64 latestSegment=0;
     bool segmentFinal=false;
     bool resetScroll=false;
 
+    struct QueuedCaption {
+        Pairs lines;
+        bool done=false;
+        quint64 segment=0;
+    };
     Style& style;
     Controls controls;
     Pairs pairs;
+    Pair previousFinal;
+    bool hasPrevious=false;
+    std::deque<QueuedCaption> pendingFinals;
+    QueuedCaption pendingDraft;
+    bool hasPendingDraft=false;
+    QString lastDraftEn;
+    quint64 lastDraftSeg=0;
+    QElapsedTimer sinceShown,sinceDraft;
+    int holdTargetMs=0;
     QWidget* bar;
-    QLabel *status,*meter=nullptr;
-    QPushButton *pauseButton,*dual;
+    QGraphicsOpacityEffect* barOpacity=nullptr;
+    QPropertyAnimation* barFade=nullptr;
+    QVariantAnimation* rollAnim=nullptr;
+    QVariantAnimation* scanAnim=nullptr;
+    float rollT=1.f, scanT=0.f;
+    int animPrevW=0, animTargetW=0;
+    QTimer hideBar,clearAfter,holdTimer,progressTimer;
+    SiriWave* siri=nullptr;
+    RescueChip* rescue=nullptr;
+    QLabel *status,*meter=nullptr,*sizeBadge=nullptr;
+    QPushButton *pauseButton=nullptr,*dual=nullptr,*finalBtn=nullptr,*twoLineBtn=nullptr,*throughBtn=nullptr;
     QTextBrowser* browser=nullptr;
-    QTimer hideBar,clearAfter;
     QString hint;
-    QRect back;
-    QStringList zhLines,enLines;
+    QRect back,prevBack;
+    QStringList zhLines,enLines,prevZhLines,prevEnLines;
+    void applyCaption(Pairs lines,bool done,quint64 segment,bool promoteCurrent);
+    void advanceQueue();
+    int minHoldMs(const Pairs& lines) const;
+    void showBarSmooth(bool show);
     void arrange();
     void refresh();
     void fontDelta(int delta);
 public:
     bool excluded() const {return protectedCapture;}
     Float(bool reader,Style& settings,Controls callbacks);
+    ~Float() override;
     void place(QRect area);
     void state(QString msg);
     void level(float peak);
+    void setScanning(bool active);
     void content(Pairs lines,bool done,bool newPage=false,quint64 segment=0);
+    void contentSynced(QString en,QString zh,QString prevZh={},QString badge="● 同频");
     void setPaused(bool value);
+    void setClickThrough(bool enabled);
+    void syncToggles();
     void paintEvent(QPaintEvent*) override;
     void resizeEvent(QResizeEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
     void wheelEvent(QWheelEvent*) override;
     void enterEvent(QEnterEvent*) override;
     void leaveEvent(QEvent*) override;
     void closeEvent(QCloseEvent*) override;
+private:
+    bool dragging=false;
 };
 }

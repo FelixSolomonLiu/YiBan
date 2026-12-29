@@ -64,14 +64,17 @@ struct Segmenter::State {
     Submit submit;
     std::deque<Frame> pre;
     std::vector<Frame> speech;
+    std::vector<float> probs;
     size_t used=0, quiet=0, voiced=0, draftAt=0;
     quint64 segment=0;
-    const size_t stride;
+    const size_t firstDraft, stride;
     Frame frame{};
     float peak=.02f;
-    State(bool precise, Submit send):submit(std::move(send)),stride(precise?49:34) {
+    State(bool precise, Submit send):submit(std::move(send)),
+        firstDraft(precise?26:20),stride(precise?26:18) {
         vad.names();
-        speech.reserve(220);
+        speech.reserve(180);
+        probs.reserve(180);
     }
     void send(size_t count,bool final) {
         Clip clip{{},final,segment};
@@ -83,36 +86,54 @@ struct Segmenter::State {
     void process() {
         peak=std::max(.004f,peak*.965f);
         for(float f:frame) peak=std::max(peak,std::abs(f));
-        const bool active=vad.detect(frame,std::min(100.f,.75f/peak))>(speech.empty()?.52f:.32f);
+        const float prob=vad.detect(frame,std::min(100.f,.75f/peak));
+        const bool active=prob>(speech.empty()?.52f:.32f);
         if(speech.empty()) {
             if(!active) {
-                if(pre.size()==13) pre.pop_front();
+                if(pre.size()==8) pre.pop_front();
                 pre.push_back(frame);
                 return;
             }
             ++segment;
             speech.assign(pre.begin(),pre.end());
+            probs.assign(pre.size(),0.f);
             pre.clear();
             voiced=quiet=0;
-            draftAt=stride+speech.size();
+            draftAt=speech.size()+firstDraft;
         }
         speech.push_back(frame);
+        probs.push_back(prob);
         if(active){++voiced;quiet=0;} else ++quiet;
         size_t n=speech.size();
-        if(quiet>=(n>135?6:11) || n>=220) {
+        // Low-latency clause cuts (~4.8 s max, brief pauses split cleanly) with valley overlap to avoid orphan tails.
+        const bool pauseCut=quiet>=(n>75?6:9);
+        const bool softPauseCut=n>=110 && quiet>=3;
+        const bool hardCut=n>=150;
+        if(pauseCut || softPauseCut || hardCut) {
             size_t cut=n;
-            if(n>=220 && quiet<4) {
-                float low=1.e20f;
-                for(size_t i=n-30;i<n;++i) {
+            size_t keepOverlap=0;
+            if(hardCut && quiet<3 && n>45) {
+                // Search last 1.44 s preferring true quiet/low-probability frames so phrases stay intact.
+                float bestScore=1.e20f;
+                const size_t start=n>45?n-45:1;
+                for(size_t i=start;i+1<n;++i) {
+                    float vp=(probs[i-1]+probs[i]+probs[i+1])/3.f;
                     auto& b=speech[i];
-                    float e=std::inner_product(b.begin(),b.end(),b.begin(),0.f);
-                    if(e<low) {low=e;cut=i;}
+                    float e=std::inner_product(b.begin(),b.end(),b.begin(),0.f)/float(step);
+                    float score=vp*2.f+std::min(0.5f,e*4.f);
+                    if(score<bestScore) {bestScore=score;cut=i;}
                 }
+                // Retain 0.35 s overlap across hard cuts so boundary phrases like "getting it right" stay whole.
+                keepOverlap=std::min<size_t>(11,cut);
             }
-            if(voiced>=5) send(cut,true);
-            speech.erase(speech.begin(),speech.begin()+cut);
-            quiet=0; voiced=speech.size(); draftAt=stride;
-        } else if(n>=draftAt && voiced>=8 && quiet<4) {
+            if(voiced>=8 || (pauseCut && voiced>=6)) send(cut,true);
+            const size_t eraseCount=cut-keepOverlap;
+            speech.erase(speech.begin(),speech.begin()+eraseCount);
+            probs.erase(probs.begin(),probs.begin()+eraseCount);
+            if(!speech.empty()) ++segment;
+            quiet=0; voiced=speech.size()>keepOverlap?speech.size()-keepOverlap:0;
+            draftAt=speech.size()+(speech.size()<=keepOverlap+2?firstDraft:stride);
+        } else if(n>=draftAt && voiced>=6 && quiet<4) {
             send(n,false);
             draftAt=n+stride;
         }

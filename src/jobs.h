@@ -15,6 +15,9 @@ public:
         Engine engine;
         std::unique_ptr<Reader> reader;
         QString lastPage;
+        QString lastFinalEn;
+        QString lastDraftEn;
+        quint64 lastDraftSeg=0;
     };
     using Task=std::function<void(Context&)>;
     using Failure=std::function<void(int,QString)>;

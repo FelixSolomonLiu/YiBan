@@ -2,6 +2,9 @@
 #include "jobs.h"
 #include "audio.h"
 #include "view.h"
+#include "bridge.h"
+#include "online.h"
+#include "local_llm.h"
 #include <QSystemTrayIcon>
 #include <QSettings>
 #include <QPlainTextEdit>
@@ -10,19 +13,59 @@
 #include <QScreen>
 #include <QScrollArea>
 #include <QMenu>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QSizeGrip>
+#include <QElapsedTimer>
+#include <QVariantAnimation>
+#include <atomic>
 
 namespace yiban {
+struct HistoryItem {
+    QString en, zh, kind;
+    qint64 ms=0;
+};
 class Panel:public QWidget{
     enum Mode {Video,Web,Text};
     Mode mode=Video;
     bool live=false,paused=false,closing=false,textComplete=false;
     QString lastHistoryPage;
     std::atomic<int> historyRevision=0;
+    std::atomic<bool> skipDrafts=false;
     bool captureExcluded=false,selectingPending=false;
+    bool mainExcludeCapture=false;
+    bool kbFocus=false;
+    bool previewAudioOn=false;
+    bool webCueActive=false;
+    EngineMode engineMode=EngineMode::Auto;
+    AccelMode accelMode=AccelMode::Auto;
+    TranslatorKind translatorKind=TranslatorKind::LocalLlm;
+    OnlineConfig onlineCfg;
+    BridgeServer bridge;
+    LocalLlmServer localLlm;
+    QElapsedTimer webCueClock;
+    QString activeBackendText;
+    QString lastWebCueEn;
+    HWND targetWindow=nullptr;
+    QString targetAppName;
+    QPoint targetOffset{};
+    QElapsedTimer sessionClock;
+    QVariantAnimation* tabAnim=nullptr;
+    float tabSlide=0.f;
     QMetaObject::Connection workAreaChanged;
     void refreshDevices();
     void fitWindow();
     void activateSession();
+    void toggleAudioPreview();
+    void stopAudioPreview();
+    void openGlossary(QString prefillEn={});
+    void openSettings();
+    void setupBridge();
+    void syncLocalLlm();
+    OnlineConfig activeTranslatorConfig() const;
+    void importTextFile(QString path={});
+    void updateCharCount();
+    bool eventFilter(QObject*,QEvent*) override;
     void resizeEvent(QResizeEvent*) override;
     Style styles[2]={{true,26,82},{true,18,92}};
     bool hotkeys[4]{};
@@ -30,21 +73,38 @@ class Panel:public QWidget{
     QPixmap lake;
     QPushButton* tabs[3]{};
     QPushButton *run=nullptr,*dual[2][2]{};
-    QLabel *keyHint=nullptr,*hint=nullptr,*sizes[2]{};
+    QPushButton *quickFinal=nullptr,*quickTwoLine=nullptr,*quickThrough=nullptr,*previewBtn=nullptr;
+    QPushButton *glossLink=nullptr,*captureLink=nullptr,*importBtn=nullptr,*settingsLink=nullptr;
+    SiriWave* previewWave=nullptr;
+    QSizeGrip* panelGrip=nullptr;
+    QAction* excludeAction=nullptr;
+    QAction* throughAction=nullptr;
+    QLabel *keyHint=nullptr,*hint=nullptr,*sizes[2]{},*charBadge=nullptr;
+    QLabel *srcLbl=nullptr,*dstLbl=nullptr;
+    QPushButton *clearTxtBtn=nullptr,*pasteTxtBtn=nullptr,*copyTxtBtn=nullptr;
     QWidget* pages[3]{};
     QScrollArea* bodyScroll=nullptr;
     QWidget* body=nullptr;
-    QPlainTextEdit *source,*target;
-    QComboBox *device,*speed,*period;
+    QPlainTextEdit *source=nullptr,*target=nullptr;
+    QComboBox *device=nullptr,*speed=nullptr,*period=nullptr;
     QTimer typing,ticker;
     Float* floating=nullptr;
+    RegionOutline* outline=nullptr;
     QList<Selection*> pads;
     QRect region;
     QPointer<QScreen> display;
     QImage previous;
-    Pairs history;
+    std::vector<HistoryItem> videoHistory,webHistory,textHistory,undoHistory;
+    std::vector<HistoryItem> displayedHistory;
+    int selectedHistoryIdx=-1;
+    QString historyFilter="all",historyQuery,undoKind;
     QPointer<QWidget> records;
     QPointer<QTextBrowser> log;
+    QPointer<QPushButton> hTabs[4]{};
+    QPointer<QLineEdit> searchBox;
+    QPointer<QPushButton> undoBtn;
+    QPointer<QWidget> itemBar;
+    std::jthread previewThread;
     QSystemTrayIcon tray;
     QMenu menu;
     Jobs jobs;
@@ -55,7 +115,9 @@ class Panel:public QWidget{
     void updateControls();
     void save();
     void showHistory();
-    void remember(const Pairs&,bool allowRepeat=false);
+    void renderHistory();
+    void exportHistory();
+    void remember(const Pairs&,const QString& kind,bool allowRepeat=false);
     void deliver(int token,Action fn);
     void fail(int token,QString message);
     void selectArea();

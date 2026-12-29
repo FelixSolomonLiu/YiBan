@@ -30,9 +30,16 @@ void Jobs::push(int token,Kind kind,Task task) {
         if(!queue.empty() && ((kind==Page && queue.back().kind==Page) ||
            ((kind==Draft || kind==Final) && queue.back().kind==Draft))) queue.pop_back();
         if(kind==Draft && queue.size()>=2) return;
-        if(kind==Final && queue.size()>=5) {
-            auto it=std::find_if(queue.begin(),queue.end(),[](auto& w){return w.kind==Final;});
-            if(it!=queue.end()) queue.erase(it);
+        if(kind==Final) {
+            auto finals=std::count_if(queue.begin(),queue.end(),[](auto& w){return w.kind==Final;});
+            if(finals>=3) {
+                auto draft=std::find_if(queue.begin(),queue.end(),[](auto& w){return w.kind==Draft;});
+                if(draft!=queue.end()) queue.erase(draft);
+                else {
+                    auto it=std::find_if(queue.begin(),queue.end(),[](auto& w){return w.kind==Final;});
+                    if(it!=queue.end()) queue.erase(it);
+                }
+            }
         }
         queue.push_back({token,kind,std::move(task)});
     }
@@ -62,6 +69,7 @@ void Jobs::process(){
             if(!context) context=std::make_unique<Context>();
             if(generation!=work.epoch) {
                 context->lastPage=QString();
+                context->lastFinalEn.clear();
                 generation=work.epoch;
             }
             work.run(*context);

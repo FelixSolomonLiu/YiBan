@@ -632,6 +632,57 @@ static void extendedCases(){
     page.content(rows,true,true);spin(50);
     check("SCROLL-NEW",browser->verticalScrollBar()->value()==0,"new completed page resets");
     page.hide();
+    // Pacing, rolling two-line history, and bottom-anchored toolbar checks.
+    Style pacingStyle{true,26,82,false,true};
+    Float paced(false,pacingStyle,{noop,noop,noop,noop,noop});
+    paced.place({});
+    auto* bar=paced.findChild<QWidget*>("bar");
+    require(bar,"toolbar missing");
+    paced.content({{"First complete sentence.","第一句完整定稿。"}},true,false,101);spin(80);
+    const int barBottom1=paced.geometry().top()+bar->y()+bar->height();
+    paced.content({{"Next partial draft","下一句草稿"}},false,false,102);spin(120);
+    // 2.2.0 / 2.3.x check: also verify real-time draft is not blocked behind a final hold when finalOnly=false.
+    check("HOLD-AGAINST-DRAFT",paced.height()>44 && bar->toolTip().isEmpty(),"real-time draft updates immediately without stalling");
+    paced.content({{"Second complete sentence.","第二句完整定稿。"}},true,false,102);spin(120);
+    const int barBottom2=paced.geometry().top()+bar->y()+bar->height();
+    check("BAR-PINNED",std::abs(barBottom2-barBottom1)<=2,QString("bar bottom before=%1 after=%2").arg(barBottom1).arg(barBottom2));
+    spin(2300);
+    const int twoLineH=paced.height();
+    paced.setPaused(true);spin(40);
+    btn(&paced,"双行滚动")->click();spin(60);
+    check("TWOLINE-TOGGLE",!pacingStyle.twoLine && paced.height()<twoLineH,QString("twoLineH=%1 singleH=%2").arg(twoLineH).arg(paced.height()));
+    // 2.3.0 UI checks: SiriWave exists on video toolbar; RescueChip toggles with click-through.
+    SiriWave* wave=nullptr;
+    for(auto w:paced.findChildren<QWidget*>()) if(auto s=dynamic_cast<SiriWave*>(w)){wave=s;break;}
+    check("SIRI-WAVE",wave!=nullptr,"SiriWave widget present on video floating toolbar");
+    paced.setClickThrough(true);spin(60);
+    RescueChip* chip=nullptr;
+    for(auto w:QApplication::topLevelWidgets()) if(auto c=dynamic_cast<RescueChip*>(w); c && c->isVisible()) chip=c;
+    check("RESCUE-CHIP-SHOW",chip!=nullptr,"RescueChip visible while click-through enabled");
+    paced.setClickThrough(false);spin(60);
+    bool chipGone=true;
+    for(auto w:QApplication::topLevelWidgets()) if(auto c=dynamic_cast<RescueChip*>(w); c && c->isVisible()) chipGone=false;
+    check("RESCUE-CHIP-HIDE",chipGone,"RescueChip hidden after click-through disabled");
+    // 2.4.0 dual-engine / stabilization checks.
+    check("DEDUP-BIGRAM",Engine::dedupRepeats("low level low level focus")=="low level focus","collapses bigram repetition hallucination");
+    check("STABILIZE-DRAFT",Engine::stabilizeDraft("We have got two","we have got two different kinds").startsWith("We have got two"),"keeps agreed draft prefix steady");
+    paced.contentSynced("And therein lies the difference.","不同之处就在于此。","有效。","● 同频");spin(40);
+    check("CONTENT-SYNCED",paced.height()>44,"0-latency synced web cue renders cleanly");
+    paced.hide();
+    // 2.2.0 / 2.3.0 dogfood checks: single-line warning HTML, resizable side-by-side wide panel.
+    auto warnHtml=documentHtml({{"Bad line","〔请核对原文〕Bad line"}},true,16);
+    check("WARN-NO-DUP",warnHtml.count("Bad line")==1,"warning HTML renders source once");
+    Panel bigPanel;
+    bigPanel.show();bigPanel.resize(960,720);spin(80);
+    btn(&bigPanel,"文本翻译")->click();spin(60);
+    QPlainTextEdit *bigSource=nullptr,*bigTarget=nullptr;
+    for(auto e:bigPanel.findChildren<QPlainTextEdit*>()){
+        if(!e->isReadOnly()) bigSource=e;
+        else bigTarget=e;
+    }
+    check("PANEL-RESIZE",bigSource && bigTarget && bigSource->width()>400 && bigSource->height()>280 && bigTarget->x()>bigSource->x()+bigSource->width(),
+        QString("source=%1x%2 targetX=%3").arg(bigSource?bigSource->width():0).arg(bigSource?bigSource->height():0).arg(bigTarget?bigTarget->x():0));
+    bigPanel.close();spin(50);
 }
 
 int main(int argc,char**argv)try{

@@ -13,8 +13,10 @@
 #include <QScrollBar>
 #include <QTextLayout>
 #include <QSizeGrip>
+#include <QEasingCurve>
 #include <windows.h>
 #include <cmath>
+#include <numbers>
 
 namespace yiban {
 QIcon icon(QString name,QString color){
@@ -59,13 +61,254 @@ QPushButton* button(QWidget* owner,QRect rect,QString text,QString symbol,QStrin
 QString documentHtml(const Pairs& list,bool bilingual,int px,bool dark){
     QString html;
     for(auto& pair:list) {
+        const bool warnSame=pair.zh.startsWith("〔请核对原文〕") && pair.zh.mid(7).trimmed()==pair.en.trimmed();
+        if(warnSame){
+            html+=QString("<p style='margin:0 0 14px;color:%1;font-size:%2px;border-bottom:%3;padding-bottom:6px;'>"
+                          "<span style='color:%4;font-weight:700;'>〔请核对原文〕</span>%5</p>")
+                  .arg(dark?"#f6f8ff":"#182745").arg(px)
+                  .arg(dark?"none":"1px solid #eef1f8",dark?"#fbbf24":"#c2410c",pair.en.toHtmlEscaped());
+            continue;
+        }
         if(bilingual && pair.en!=pair.zh)
-            html+=QString("<p style='margin:0 0 5px;color:%1;font-size:%2px'>%3</p>")
-                  .arg(dark?"#abbad8":"#697794").arg(std::max(12,px-3)).arg(pair.en.toHtmlEscaped());
-        html+=QString("<p style='margin:0 0 17px;color:%1;font-size:%2px'>%3</p>")
-                  .arg(dark?"#f6f8ff":"#182745").arg(px).arg(pair.zh.toHtmlEscaped());
+            html+=QString("<p style='margin:0 0 4px;color:%1;font-size:%2px'>%3</p>")
+                  .arg(dark?"#abbad8":"#5c6b89").arg(std::max(12,px-3)).arg(pair.en.toHtmlEscaped());
+        html+=QString("<p style='margin:0 0 14px;color:%1;font-size:%2px;border-bottom:%3;padding-bottom:6px;'>%4</p>")
+                  .arg(dark?"#f6f8ff":"#182745").arg(px)
+                  .arg(dark?"none":"1px solid #eef1f8",pair.zh.toHtmlEscaped());
     }
     return html;
+}
+
+// Apple Siri-inspired iridescent multi-ribbon voice wave reactive to real audio amplitude.
+SiriWave::SiriWave(QWidget* parent, Action onClick):QWidget(parent),clicked(std::move(onClick)){
+    setCursor(Qt::PointingHandCursor);
+    setToolTip("暂停或继续  Ctrl + F10");
+    setAccessibleName("暂停或继续  Ctrl + F10");
+    setMouseTracking(true);
+    frameTimer.setInterval(16);
+    connect(&frameTimer,&QTimer::timeout,this,[this]{
+        phase+=paused?0.02f:(0.10f+currentAmp*0.18f);
+        const float goal=paused?0.02f:std::max(0.11f,targetAmp);
+        const float rate=goal>currentAmp?0.36f:0.11f;
+        currentAmp+=(goal-currentAmp)*rate;
+        targetAmp*=0.89f;
+        update();
+    });
+    active=true;
+    frameTimer.start();
+}
+void SiriWave::setLevel(float peak){
+    if(paused) return;
+    const float boosted=std::clamp(std::sqrt(std::max(0.f,peak))*2.1f,0.f,1.f);
+    if(boosted>targetAmp) targetAmp=boosted;
+}
+void SiriWave::setPaused(bool value){
+    paused=value;
+    if(paused) targetAmp=0.f;
+    update();
+}
+void SiriWave::setActive(bool value){
+    active=value;
+    if(active && isVisible()){if(!frameTimer.isActive()) frameTimer.start();}
+    else frameTimer.stop();
+    update();
+}
+void SiriWave::showEvent(QShowEvent* e){
+    QWidget::showEvent(e);
+    if(active && !frameTimer.isActive()) frameTimer.start();
+}
+void SiriWave::hideEvent(QHideEvent* e){
+    frameTimer.stop();
+    QWidget::hideEvent(e);
+}
+void SiriWave::enterEvent(QEnterEvent*){hovered=true;update();}
+void SiriWave::leaveEvent(QEvent*){hovered=false;update();}
+void SiriWave::mousePressEvent(QMouseEvent* e){
+    if(e->button()==Qt::LeftButton && clicked){clicked();e->accept();return;}
+    QWidget::mousePressEvent(e);
+}
+void SiriWave::paintEvent(QPaintEvent*){
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    const float w=float(width()), h=float(height()), cy=h*0.5f;
+    // Soft ambient plasma halo pulsing with live voice level.
+    if(!paused){
+        QRadialGradient halo(w*0.5f,cy,std::max(w*0.42f,16.f));
+        const int glowAlpha=int(28+currentAmp*65);
+        halo.setColorAt(0.0,QColor(95,120,255,glowAlpha));
+        halo.setColorAt(0.55,QColor(56,232,255,glowAlpha/2));
+        halo.setColorAt(1.0,QColor(0,0,0,0));
+        p.setPen(Qt::NoPen);
+        p.setBrush(halo);
+        p.drawRoundedRect(rect(),h*0.45f,h*0.45f);
+    }
+    struct Ribbon { QColor color; float freq, speed, scale, offset; };
+    const Ribbon ribbons[]={
+        {QColor(46,230,255,paused?75:210), 2.2f,  1.00f, 0.88f, 0.0f},
+        {QColor(115,92,255,paused?65:225), 1.65f,-0.82f, 1.00f, 1.4f},
+        {QColor(255,79,216,paused?55:195), 2.75f, 1.24f, 0.72f, 2.7f},
+        {QColor(152,252,240,paused?90:235),1.95f, 0.55f, 0.52f, 4.1f},
+    };
+    const int samples=44;
+    const float maxA=std::max(2.5f,h*0.38f);
+    p.save();
+    if(!paused) p.setCompositionMode(QPainter::CompositionMode_Plus);
+    for(const auto& rb:ribbons){
+        QPainterPath up,dn,fill;
+        for(int i=0;i<=samples;++i){
+            const float t=float(i)/samples;
+            const float x=4.f+t*(w-8.f);
+            // Tapered bell envelope keeps both endpoints anchored sleekly like Siri's wave pill.
+            const float env=std::pow(std::sin(t*float(std::numbers::pi)),1.85f);
+            const float wave=std::sin(t*rb.freq*float(std::numbers::pi)*2.f+phase*rb.speed+rb.offset);
+            const float yOff=env*maxA*(paused?0.09f:currentAmp)*rb.scale*wave;
+            if(i==0){up.moveTo(x,cy-yOff);dn.moveTo(x,cy+yOff);fill.moveTo(x,cy-yOff);}
+            else{up.lineTo(x,cy-yOff);dn.lineTo(x,cy+yOff);}
+        }
+        for(int i=samples;i>=0;--i){
+            const float t=float(i)/samples;
+            const float x=4.f+t*(w-8.f);
+            const float env=std::pow(std::sin(t*float(std::numbers::pi)),1.85f);
+            const float wave=std::sin(t*rb.freq*float(std::numbers::pi)*2.f+phase*rb.speed+rb.offset);
+            const float yOff=env*maxA*(paused?0.09f:currentAmp)*rb.scale*wave;
+            fill.lineTo(x,cy+yOff);
+        }
+        fill.closeSubpath();
+        QColor fc=rb.color; fc.setAlpha(paused?32:62);
+        p.setPen(Qt::NoPen);
+        p.setBrush(fc);
+        p.drawPath(fill);
+        QPen pen(rb.color,1.45f,Qt::SolidLine,Qt::RoundCap);
+        p.setPen(pen);
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(up);
+    }
+    p.restore();
+    // Thin crisp center filament for the iconic Siri glass sheen.
+    QLinearGradient line(4,cy,w-4,cy);
+    line.setColorAt(0.0,QColor(255,255,255,0));
+    line.setColorAt(0.5,QColor(235,248,255,paused?90:190));
+    line.setColorAt(1.0,QColor(255,255,255,0));
+    p.setPen(QPen(line,1.0));
+    p.drawLine(QPointF(4,cy),QPointF(w-4,cy));
+    // Subtle hover/paused control glyph so users immediately discover it toggles Pause/Resume.
+    if(hovered || paused){
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(15,20,38,paused?150:175));
+        p.drawEllipse(QPointF(w*0.5f,cy),10.f,10.f);
+        p.setBrush(QColor("#f5f7ff"));
+        if(paused){
+            QPolygonF tri;
+            tri<<QPointF(w*0.5f-3.f,cy-4.5f)<<QPointF(w*0.5f-3.f,cy+4.5f)<<QPointF(w*0.5f+4.5f,cy);
+            p.drawPolygon(tri);
+        }else{
+            p.drawRoundedRect(QRectF(w*0.5f-3.8f,cy-4.2f,2.6f,8.4f),1,1);
+            p.drawRoundedRect(QRectF(w*0.5f+1.2f,cy-4.2f,2.6f,8.4f),1,1);
+        }
+    }
+}
+
+RescueChip::RescueChip(Action onRestore):
+    QWidget(nullptr,Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::Tool),restore(std::move(onRestore)){
+    setAttribute(Qt::WA_TranslucentBackground);
+    setAttribute(Qt::WA_ShowWithoutActivating);
+    setCursor(Qt::PointingHandCursor);
+    setToolTip("点击退出鼠标穿透");
+    resize(154,30);
+}
+void RescueChip::placeNear(const QRect& anchor){
+    auto* scr=QGuiApplication::screenAt(anchor.center());
+    if(!scr) scr=QGuiApplication::primaryScreen();
+    auto space=scr->availableGeometry();
+    move(std::clamp(anchor.center().x()-width()/2,space.left()+8,space.right()-width()-8),
+         std::clamp(anchor.bottom()+6,space.top()+8,space.bottom()-height()-6));
+    show();raise();
+}
+void RescueChip::paintEvent(QPaintEvent*){
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setBrush(QColor(16,22,42,238));
+    p.setPen(QPen(QColor(159,152,255,210),1.2));
+    p.drawRoundedRect(QRectF(.6,.6,width()-1.2,height()-1.2),15,15);
+    p.setPen(QColor("#f5f7ff"));
+    auto f=font();f.setPixelSize(11);f.setBold(true);p.setFont(f);
+    p.drawText(rect(),Qt::AlignCenter,"穿透中 · 点此恢复");
+}
+void RescueChip::mousePressEvent(QMouseEvent* e){
+    if(e->button()==Qt::LeftButton && restore) restore();
+}
+
+RegionOutline::RegionOutline():
+    QWidget(nullptr,Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::Tool){
+    setAttribute(Qt::WA_TranslucentBackground);
+    setAttribute(Qt::WA_ShowWithoutActivating);
+    setMouseTracking(true);
+    setWindowTitle("译伴 · 选区边框");
+}
+int RegionOutline::hitCorner(const QPoint& pos) const {
+    const QRect r=rect().adjusted(4,20,-4,-4);
+    const QPoint cs[4]={r.topLeft(),r.topRight(),r.bottomLeft(),r.bottomRight()};
+    for(int i=0;i<4;++i) if((pos-cs[i]).manhattanLength()<=14) return i;
+    return -1;
+}
+void RegionOutline::showArea(QRect area, QString labelText){
+    if(area.isEmpty()){hide();return;}
+    activeArea=area;
+    badge=labelText.isEmpty()?QString("%1×%2 · 拖角微调").arg(area.width()).arg(area.height()):labelText;
+    setGeometry(area.adjusted(-6,-22,6,6));
+    SetWindowDisplayAffinity(reinterpret_cast<HWND>(winId()),0x11);
+    show();raise();update();
+}
+void RegionOutline::paintEvent(QPaintEvent*){
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    const QRect r=rect().adjusted(6,22,-6,-6);
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(QColor(101,86,239,205),1.6,Qt::DashLine));
+    p.drawRect(r);
+    // Top label pill.
+    auto f=font();f.setPixelSize(11);f.setBold(true);p.setFont(f);
+    QFontMetrics fm(f);
+    const int bw=std::min(width()-12,fm.horizontalAdvance(badge)+18);
+    const QRect tag(6,2,bw,18);
+    p.setPen(Qt::NoPen);p.setBrush(QColor(89,77,241,235));
+    p.drawRoundedRect(tag,9,9);
+    p.setPen(Qt::white);
+    p.drawText(tag,Qt::AlignCenter,fm.elidedText(badge,Qt::ElideRight,bw-12));
+    // Four draggable white/purple corner knobs.
+    const QPoint cs[4]={r.topLeft(),r.topRight(),r.bottomLeft(),r.bottomRight()};
+    for(const auto& c:cs){
+        p.setBrush(Qt::white);
+        p.setPen(QPen(QColor("#594df1"),2));
+        p.drawEllipse(QPointF(c),4.5,4.5);
+    }
+}
+void RegionOutline::mousePressEvent(QMouseEvent* e){
+    if(e->button()!=Qt::LeftButton) return;
+    dragCorner=hitCorner(e->pos());
+    if(dragCorner>=0){dragOrigin=e->globalPosition().toPoint();startRect=activeArea;e->accept();}
+    else e->ignore();
+}
+void RegionOutline::mouseMoveEvent(QMouseEvent* e){
+    if(dragCorner<0){
+        const int h=hitCorner(e->pos());
+        setCursor(h==0||h==3?Qt::SizeFDiagCursor:(h==1||h==2?Qt::SizeBDiagCursor:Qt::ArrowCursor));
+        return;
+    }
+    const QPoint d=e->globalPosition().toPoint()-dragOrigin;
+    QRect r=startRect;
+    if(dragCorner==0){r.setTopLeft(r.topLeft()+d);}
+    if(dragCorner==1){r.setTopRight(r.topRight()+d);}
+    if(dragCorner==2){r.setBottomLeft(r.bottomLeft()+d);}
+    if(dragCorner==3){r.setBottomRight(r.bottomRight()+d);}
+    r=r.normalized();
+    if(r.width()>=48 && r.height()>=18) showArea(r,QString("%1×%2 · 松手重读").arg(r.width()).arg(r.height()));
+}
+void RegionOutline::mouseReleaseEvent(QMouseEvent* e){
+    if(dragCorner<0) return;
+    dragCorner=-1;
+    if(resized && activeArea.width()>=48 && activeArea.height()>=18) resized(activeArea);
+    e->accept();
 }
 QString copyText(const Pairs& list,bool bilingual){
     QStringList out;
@@ -130,42 +373,107 @@ Float::Float(bool reader,Style& settings,Controls callbacks):
     setMouseTracking(true);
     bar=new QWidget(this);
     bar->setObjectName("bar");
-    bar->setStyleSheet("#bar{background:#151c32;border-radius:11px;}");
-    bar->resize(490,38);
-    if(!web)meter=label(bar,{10,1,32,36},"▏▏▏",12,"#56e3cc");
-    status=label(bar,{web?14:44,1,web?145:140,36},web?"正在读取选区":"准备播放设备",12,"#d7def4");
-    int x=web?154:202;
-    auto tool=[&](QString symbol,QString text,QString tip,Action fn,int width=32){
-        auto b=button(bar,{x,3,width,32},text,symbol,tip,fn,true);
-        x+=width+2;
-        return b;
-    };
-    if(web)tool("area","","重选区域  Ctrl + F9",controls.select);
-    pauseButton=tool("pause","","暂停或继续  Ctrl + F10",controls.pause);
-    dual=tool("","","双语或仅中文",[this]{style.dual=!style.dual;refresh();controls.save();},42);
-    tool("","A−","缩小字号",[this]{fontDelta(-2);});
-    tool("","A+","放大字号",[this]{fontDelta(2);});
-    if(!web)tool("opacity","","切换背景深浅",[this]{
-        style.opacity=style.opacity>=95?50:std::min(96,style.opacity+16);
-        update();controls.save();
+    bar->setStyleSheet("#bar{background:rgba(16,22,42,238);border:1px solid rgba(255,255,255,36);border-radius:13px;}");
+    barOpacity=new QGraphicsOpacityEffect(bar);
+    barOpacity->setOpacity(1.0);
+    bar->setGraphicsEffect(barOpacity);
+    barFade=new QPropertyAnimation(barOpacity,"opacity",this);
+    barFade->setEasingCurve(QEasingCurve::OutCubic);
+    connect(barFade,&QPropertyAnimation::finished,this,[this]{
+        if(barOpacity->opacity()<0.05) bar->hide();
     });
-    tool("copy","","复制译文",[this]{
-        if(!pairs.empty()){QApplication::clipboard()->setText(copyText(pairs));state("已复制译文");}
-    });
+
     if(!web){
-        auto finalMode=tool("","定","仅看定稿或显示暂译",[this]{
+        // Siri-style reactive voice-recognition wave + compact live status beside it.
+        siri=new SiriWave(bar,controls.pause);
+        siri->setGeometry(10,2,68,36);
+        status=label(bar,{82,2,88,36},"准备播放设备",11,"#c8d2ec");
+        int x=174;
+        auto sep=[&]{
+            auto* v=new QWidget(bar);
+            v->setGeometry(x+2,11,1,18);
+            v->setStyleSheet("background:rgba(255,255,255,36);");
+            x+=8;
+        };
+        auto tool=[&](QString symbol,QString text,QString tip,Action fn,int width=32){
+            auto b=button(bar,{x,4,width,32},text,symbol,tip,fn,true);
+            x+=width+6;
+            return b;
+        };
+        // Hidden semantic pause button proxy preserves keyboard/test lookup ("暂停或继续") cleanly.
+        pauseButton=button(bar,{10,4,66,32},"","","暂停或继续  Ctrl + F10",controls.pause,true);
+        pauseButton->setVisible(false);
+        sep();
+        finalBtn=tool("","仅定稿","仅看定稿或显示暂译",[this]{
             style.finalOnly=!style.finalOnly;
-            if(style.finalOnly && provisional){pairs.clear();hasText=false;provisional=false;refresh();}
+            if(style.finalOnly){
+                hasPendingDraft=false;
+                if(provisional){pairs.clear();hasText=false;provisional=false;holdTargetMs=0;holdTimer.stop();refresh();}
+            }
             state(style.finalOnly?"仅显示定稿":"暂译会随语音修正");
             controls.save();
+        },56);
+        finalBtn->setCheckable(true);
+        finalBtn->setChecked(style.finalOnly);
+        finalBtn->setStyleSheet(finalBtn->styleSheet()+"QPushButton:checked{background:#5a50ea;border:1px solid #aba4ff;}");
+        twoLineBtn=tool("","双行","双行滚动保留上一句",[this]{
+            style.twoLine=!style.twoLine;
+            if(!style.twoLine) hasPrevious=false;
+            refresh();
+            state(style.twoLine?"保留上一句定稿":"仅显示当前一句");
+            controls.save();
+        },44);
+        twoLineBtn->setCheckable(true);
+        twoLineBtn->setChecked(style.twoLine);
+        twoLineBtn->setStyleSheet(twoLineBtn->styleSheet()+"QPushButton:checked{background:#5a50ea;border:1px solid #aba4ff;}");
+        throughBtn=tool("","穿透","鼠标穿透（点胶囊或从托盘关闭）",[this]{
+            setClickThrough(!style.clickThrough);
+            state(style.clickThrough?"已开启鼠标穿透":"已关闭鼠标穿透");
+            controls.save();
+        },44);
+        throughBtn->setCheckable(true);
+        throughBtn->setChecked(style.clickThrough);
+        throughBtn->setStyleSheet(throughBtn->styleSheet()+"QPushButton:checked{background:#5a50ea;border:1px solid #aba4ff;}");
+        sep();
+        dual=tool("","","双语或仅中文",[this]{style.dual=!style.dual;refresh();controls.save();},44);
+        tool("","A−","缩小字号",[this]{fontDelta(-2);},30);
+        sizeBadge=label(bar,{x-2,4,22,32},QString::number(style.px),11,"#b7c3df",true,Qt::AlignCenter);
+        x+=24;
+        tool("","A+","放大字号",[this]{fontDelta(2);},30);
+        tool("opacity","","切换背景深浅",[this]{
+            style.opacity=style.opacity>=95?50:std::min(96,style.opacity+16);
+            update();controls.save();
+        },30);
+        sep();
+        tool("copy","","复制译文",[this]{
+            if(!pairs.empty()){QApplication::clipboard()->setText(copyText(pairs));state("已复制译文");}
+        },30);
+        tool("","+词","加入自定义词表",[this]{if(controls.addTerm) controls.addTerm();},38);
+        tool("history","","本次记录",controls.history,30);
+        tool("stop","","停止  Ctrl + F11",controls.stop,30);
+        bar->setFixedSize(x+6,40);
+    }else{
+        bar->resize(490,38);
+        status=label(bar,{14,1,134,36},"正在读取选区",12,"#d7def4");
+        int x=154;
+        auto tool=[&](QString symbol,QString text,QString tip,Action fn,int width=32){
+            auto b=button(bar,{x,3,width,32},text,symbol,tip,fn,true);
+            x+=width+2;
+            return b;
+        };
+        tool("area","","重选区域  Ctrl + F9",controls.select);
+        pauseButton=tool("pause","","暂停或继续  Ctrl + F10",controls.pause);
+        dual=tool("","","双语或仅中文",[this]{style.dual=!style.dual;refresh();controls.save();},42);
+        tool("","A−","缩小字号",[this]{fontDelta(-2);});
+        tool("","A+","放大字号",[this]{fontDelta(2);});
+        tool("copy","","复制译文",[this]{
+            if(!pairs.empty()){QApplication::clipboard()->setText(copyText(pairs));state("已复制译文");}
         });
-        finalMode->setCheckable(true);
-        finalMode->setChecked(style.finalOnly);
-        finalMode->setStyleSheet(finalMode->styleSheet()+"QPushButton:checked{background:#5c55c9;border:1px solid #b5b0ff;}");
+        tool("refresh","","立即重读选区",[this]{if(controls.reload) controls.reload();},30);
+        tool("history","","本次记录",controls.history);
+        tool("stop","","停止  Ctrl + F11",controls.stop);
+        bar->setFixedSize(x+5,38);
     }
-    tool("history","","本次记录",controls.history);
-    tool("stop","","停止  Ctrl + F11",controls.stop);
-    bar->setFixedWidth(x+5);
     if(web){
         setMinimumSize(bar->width()+18,200);
         browser=new QTextBrowser(this);
@@ -175,19 +483,71 @@ Float::Float(bool reader,Style& settings,Controls callbacks):
         grip->setObjectName("grip");
         grip->setToolTip("拖动调整大小");
         grip->resize(20,20);
+        scanAnim=new QVariantAnimation(this);
+        scanAnim->setStartValue(0.f);scanAnim->setEndValue(1.f);
+        scanAnim->setDuration(1100);scanAnim->setLoopCount(-1);
+        connect(scanAnim,&QVariantAnimation::valueChanged,this,[this](const QVariant& v){scanT=v.toFloat();update();});
         resize(490,365);
     }else{
         resize(960,132);
         hideBar.setSingleShot(true);
         clearAfter.setSingleShot(true);
+        holdTimer.setSingleShot(true);
+        progressTimer.setInterval(50);
+        rollAnim=new QVariantAnimation(this);
+        rollAnim->setDuration(220);
+        rollAnim->setStartValue(0.f);
+        rollAnim->setEndValue(1.f);
+        rollAnim->setEasingCurve(QEasingCurve::OutCubic);
+        connect(rollAnim,&QVariantAnimation::valueChanged,this,[this](const QVariant& v){
+            rollT=v.toFloat();
+            update();
+        });
+        connect(&progressTimer,&QTimer::timeout,this,[this]{
+            if(hasText && !provisional && holdTargetMs>0 && sinceShown.elapsed()<=holdTargetMs) update();
+            else{progressTimer.stop();update();}
+        });
         connect(&hideBar,&QTimer::timeout,this,[this]{
-            if(!underMouse()&&!paused && hasText) bar->hide();
+            if(!underMouse()&&!paused && hasText) showBarSmooth(false);
         });
         connect(&clearAfter,&QTimer::timeout,this,[this]{
-            if(!paused){hasText=false;bar->show();state("等待英文声音");refresh();}
+            if(paused)return;
+            if(!pendingFinals.empty()){advanceQueue();return;}
+            hasText=false;hasPrevious=false;hasPendingDraft=false;holdTargetMs=0;progressTimer.stop();
+            showBarSmooth(true);state("等待英文声音");refresh();
+        });
+        connect(&holdTimer,&QTimer::timeout,this,[this]{
+            if(!paused) advanceQueue();
         });
     }
     refresh();
+}
+Float::~Float(){
+    delete rescue;
+    rescue=nullptr;
+}
+void Float::showBarSmooth(bool show){
+    if(web){bar->setVisible(show);return;}
+    if(!barFade || !barOpacity){bar->setVisible(show);return;}
+    barFade->stop();
+    if(show){
+        if(!bar->isVisible()){barOpacity->setOpacity(0.0);bar->show();}
+        barFade->setDuration(160);
+        barFade->setStartValue(barOpacity->opacity());
+        barFade->setEndValue(1.0);
+        barFade->start();
+    }else if(bar->isVisible()){
+        barFade->setDuration(260);
+        barFade->setStartValue(barOpacity->opacity());
+        barFade->setEndValue(0.0);
+        barFade->start();
+    }
+}
+void Float::setScanning(bool active){
+    scanning=active;
+    if(!scanAnim) return;
+    if(active){if(scanAnim->state()!=QAbstractAnimation::Running) scanAnim->start();}
+    else{scanAnim->stop();update();}
 }
 void Float::place(QRect area){
     auto screen=area.isEmpty()?QGuiApplication::screenAt(QCursor::pos()):QGuiApplication::screenAt(area.center());
@@ -206,51 +566,239 @@ void Float::place(QRect area){
         if(!protectedCapture)state("请将浮窗移出选区");
     }else{
         resize(std::min(960,space.width()-20),height());
-        boundedMove(this,{space.center().x()-width()/2,space.bottom()-height()-50});
+        if(style.hasSavedPos){
+            boundedMove(this,style.savedPos);
+        }else{
+            boundedMove(this,{space.center().x()-width()/2,space.bottom()-height()-50});
+        }
+        if(style.clickThrough) setClickThrough(true);
     }
     show();
     raise();
+}
+void Float::setClickThrough(bool enabled){
+    style.clickThrough=enabled;
+    if(throughBtn) throughBtn->setChecked(enabled);
+    if(web) return;
+    HWND hwnd=reinterpret_cast<HWND>(winId());
+    LONG_PTR ex=GetWindowLongPtrW(hwnd,GWL_EXSTYLE);
+    if(enabled) ex|=WS_EX_TRANSPARENT|WS_EX_LAYERED;
+    else ex&=~WS_EX_TRANSPARENT;
+    SetWindowLongPtrW(hwnd,GWL_EXSTYLE,ex);
+    // Independent clickable rescue chip so click-through is never a one-way trap.
+    if(enabled){
+        if(!rescue) rescue=new RescueChip([this]{setClickThrough(false);state("已关闭鼠标穿透");controls.save();});
+        if(isVisible()) rescue->placeNear(frameGeometry());
+    }else if(rescue){
+        rescue->hide();
+    }
+}
+void Float::syncToggles(){
+    if(finalBtn) finalBtn->setChecked(style.finalOnly);
+    if(twoLineBtn) twoLineBtn->setChecked(style.twoLine);
+    if(throughBtn) throughBtn->setChecked(style.clickThrough);
+    if(!web) setClickThrough(style.clickThrough);
+    if(!style.twoLine) hasPrevious=false;
+    if(style.finalOnly && provisional){pairs.clear();hasText=false;provisional=false;holdTargetMs=0;holdTimer.stop();}
+    refresh();
 }
 void Float::state(QString msg){
     hint=msg;
     status->setText(paused?"已暂停":status->fontMetrics().elidedText(msg,Qt::ElideRight,status->width()));
     status->setToolTip(msg);
-    if(!web && (!hasText || provisional))bar->show();
+    if(!web && !hasText) showBarSmooth(true);
 }
 void Float::level(float peak){
-    if(!meter)return;
-    int n=std::clamp(int(std::sqrt(peak)*14),1,6);
-    meter->setText(QString(n,QChar(0x258e)));
-}
-void Float::content(Pairs lines,bool done,bool newPage,quint64 segment){
-    if(!web && segment){
-        if(segment<latestSegment || (segment==latestSegment && segmentFinal))return;
-        latestSegment=segment;
-        segmentFinal=done;
+    if(siri) siri->setLevel(peak);
+    if(meter){
+        int n=std::clamp(int(std::sqrt(peak)*14),1,6);
+        meter->setText(QString(n,QChar(0x258e)));
     }
-    if(!web && !done && style.finalOnly)return;
-    resetScroll=web && (newPage || (!done && (pairs.empty() || lines.size()<=pairs.size())));
-    provisional=!web && !done;
+}
+int Float::minHoldMs(const Pairs& lines) const {
+    if(lines.empty())return 0;
+    int chars=0;
+    for(auto c:lines.front().zh) if(!c.isSpace()) ++chars;
+    return std::clamp(800+chars*65,1200,2200);
+}
+void Float::applyCaption(Pairs lines,bool done,quint64 segment,bool promoteCurrent){
+    const int oldCardW=back.width()>0?back.width():0;
+    const bool sameLiveSeg=!done && provisional && segment>0 && segment==lastDraftSeg;
+    const bool promoted=promoteCurrent && !sameLiveSeg && style.twoLine && hasText && !pairs.empty() &&
+       !lines.empty() && (!provisional || (segment>0 && segment!=lastDraftSeg)) && pairs.front().zh!=lines.front().zh;
+    if(promoted){
+        previousFinal=pairs.front();
+        hasPrevious=true;
+    }
+    if(!style.twoLine) hasPrevious=false;
+    provisional=!done;
+    syncedWeb=false;
     pairs=std::move(lines);
     hasText=!pairs.empty();
-    state(web?(hasText?(done?"正在跟随选区":"正在翻译…"):"未识别到英文"):(done?"正在听取声音":"实时识别中…"));
+    if(hasText){
+        if(done){
+            sinceShown.restart();
+            holdTargetMs=(segment>0 && style.finalOnly && !style.twoLine)?minHoldMs(pairs):0;
+            if(holdTargetMs>0){holdTimer.start(holdTargetMs);if(!progressTimer.isActive()) progressTimer.start();}
+            else{holdTimer.stop();progressTimer.stop();}
+        }else{
+            lastDraftSeg=segment;
+            lastDraftEn=pairs.front().en;
+            sinceDraft.restart();
+            holdTargetMs=0;
+            holdTimer.stop();
+            progressTimer.stop();
+        }
+    }else{
+        holdTargetMs=0;
+        holdTimer.stop();
+        progressTimer.stop();
+    }
+    state(done?"正在听取声音":"实时同传中");
     refresh();
-    if(!web){clearAfter.start(7600);if(bar->isVisible())hideBar.start(provisional?7000:1300);}
+    if(!web && rollAnim && hasText){
+        if(sameLiveSeg){
+            rollT=1.f;
+            animPrevW=animTargetW=back.width();
+            rollAnim->stop();
+        }else{
+            animPrevW=oldCardW>0?oldCardW:back.width();
+            animTargetW=back.width();
+            rollAnim->setDuration(done?170:130);
+            rollT=0.f;
+            rollAnim->stop();
+            rollAnim->start();
+        }
+    }
+    clearAfter.start(done?7600:5500);
+    if(bar->isVisible() && !paused && hasText && !underMouse()) hideBar.start(1300);
+    if(rescue && style.clickThrough && isVisible()) rescue->placeNear(frameGeometry());
+}
+void Float::advanceQueue(){
+    if(!pendingFinals.empty()){
+        auto next=std::move(pendingFinals.front());
+        pendingFinals.pop_front();
+        applyCaption(std::move(next.lines),true,next.segment,true);
+        // If backlog remains, shorten the next hold so captions stay synced with audio.
+        if(!pendingFinals.empty()){
+            holdTargetMs=std::min(holdTargetMs,pendingFinals.size()>=2?900:1600);
+            holdTimer.start(holdTargetMs);
+        }
+        return;
+    }
+    if(hasPendingDraft){
+        hasPendingDraft=false;
+        auto next=std::move(pendingDraft);
+        if(!style.finalOnly) applyCaption(std::move(next.lines),false,next.segment,true);
+        return;
+    }
+    holdTargetMs=0;
+}
+void Float::content(Pairs lines,bool done,bool newPage,quint64 segment){
+    if(web){
+        resetScroll=newPage || (!done && (pairs.empty() || lines.size()<=pairs.size()));
+        provisional=false;
+        pairs=std::move(lines);
+        hasText=!pairs.empty();
+        state(hasText?(done?"正在跟随选区":"正在翻译…"):"未识别到英文");
+        refresh();
+        return;
+    }
+    if(segment){
+        if(segment<latestSegment || (segment==latestSegment && segmentFinal))return;
+        if(!done && style.finalOnly)return;
+        if(done){
+            if(hasPendingDraft && pendingDraft.segment<=segment) hasPendingDraft=false;
+            latestSegment=segment;
+            segmentFinal=true;
+            // In calm final-only SINGLE-line mode, hold finished lines briefly for readability.
+            // When two-line mode is active, the previous final stays visible on the top row,
+            // so roll the newly finalized sentence straight onto the bottom row with ZERO queue delay!
+            if(style.finalOnly && !style.twoLine && hasText && !provisional && holdTargetMs>0){
+                int remaining=holdTargetMs-int(sinceShown.elapsed());
+                if(remaining>0){
+                    if(pendingFinals.size()>=2){
+                        auto oldest=std::move(pendingFinals.front());
+                        pendingFinals.pop_front();
+                        applyCaption(std::move(oldest.lines),true,oldest.segment,true);
+                        remaining=holdTargetMs-int(sinceShown.elapsed());
+                    }
+                    pendingFinals.push_back({std::move(lines),true,segment});
+                    int cap=pendingFinals.size()>=2?std::max(0,800-int(sinceShown.elapsed())):remaining;
+                    holdTimer.start(std::max(1,std::min(remaining,cap)));
+                    return;
+                }
+            }
+            applyCaption(std::move(lines),true,segment,true);
+            return;
+        }
+        // In real-time mode, NEVER trap incoming live drafts behind an old sentence!
+        if(style.finalOnly && hasText && !provisional && holdTargetMs>0){
+            int remaining=holdTargetMs-int(sinceShown.elapsed());
+            if(remaining>0){
+                pendingDraft={std::move(lines),false,segment};
+                hasPendingDraft=true;
+                holdTimer.start(remaining);
+                return;
+            }
+        }
+        // Light anti-flicker for repeated drafts of the same segment (never swallows real new words).
+        if(provisional && hasText && lastDraftSeg==segment && !lines.empty()){
+            const auto& incoming=lines.front().en;
+            if(incoming==lastDraftEn) return;
+            if(sinceDraft.isValid() && sinceDraft.elapsed()<200) return;
+            if(incoming.size()+10<lastDraftEn.size() && sinceDraft.elapsed()<650) return;
+        }
+        applyCaption(std::move(lines),false,segment,true);
+        return;
+    }
+    if(!done && style.finalOnly)return;
+    applyCaption(std::move(lines),done,0,true);
+}
+void Float::contentSynced(QString en,QString zh,QString prevZh,QString badge){
+    if(web || zh.trimmed().isEmpty()) return;
+    provisional=false;
+    syncedWeb=true;
+    syncBadgeText=badge.isEmpty()?QString("● 同频"):badge;
+    if(style.twoLine && !prevZh.trimmed().isEmpty()){
+        previousFinal={QString(),prevZh.trimmed()};
+        hasPrevious=true;
+    }else if(!style.twoLine){
+        hasPrevious=false;
+    }
+    pairs={{en.trimmed(),zh.trimmed()}};
+    hasText=true;
+    holdTargetMs=0;
+    holdTimer.stop();
+    progressTimer.stop();
+    state("网页字幕同频");
+    refresh();
+    rollT=1.f;
+    if(rollAnim) rollAnim->stop();
+    clearAfter.start(4500);
+    if(bar->isVisible() && !paused && !underMouse()) hideBar.start(1300);
+    if(rescue && style.clickThrough && isVisible()) rescue->placeNear(frameGeometry());
 }
 void Float::setPaused(bool value){
     paused=value;
-    if(!value){latestSegment=0;segmentFinal=false;}
-    pauseButton->setIcon(icon(value?"play":"pause","#eff1ff"));
-    bar->show();
+    if(siri) siri->setPaused(value);
+    if(value){
+        holdTimer.stop();progressTimer.stop();pendingFinals.clear();hasPendingDraft=false;holdTargetMs=0;
+    }else{
+        latestSegment=0;segmentFinal=false;lastDraftSeg=0;lastDraftEn.clear();
+    }
+    if(pauseButton) pauseButton->setIcon(icon(value?"play":"pause","#eff1ff"));
+    showBarSmooth(true);
     state(web?"正在跟随选区":"正在听取声音");
     if(!web && !value && hasText){clearAfter.start(7600);hideBar.start(1400);}
 }
 void Float::fontDelta(int delta){
     style.px=std::clamp(style.px+delta,web?12:16,web?34:46);
+    if(sizeBadge) sizeBadge->setText(QString::number(style.px));
     refresh(); controls.save();
 }
 void Float::arrange(){
-    bar->move((width()-bar->width())/2,web?5:0);
+    bar->move((width()-bar->width())/2,web?5:height()-42);
     if(web){
         browser->setGeometry(16,52,width()-30,height()-66);
         findChild<QSizeGrip*>("grip")->move(width()-22,height()-22);
@@ -291,27 +839,48 @@ void Float::refresh(){
     font.setPixelSize(style.px); font.setBold(true);
     const int column=std::max(1,width()-64);
     QFontMetrics zhFont(font);
-    zhLines=hasText?captionLines((provisional?QString("〔暂译〕"):QString())+pairs.front().zh,font,column):QStringList{};
+    zhLines=hasText?captionLines(pairs.front().zh,font,column):QStringList{};
     font.setPixelSize(std::max(12,int(style.px*.63)));font.setBold(false);
     QFontMetrics enFont(font);
     enLines=hasText && style.dual?captionLines(pairs.front().en,font,column):QStringList{};
+
+    // Optional dimmed previous finalized sentence sitting cleanly above current caption.
+    const int prevPx=std::max(13,int(style.px*.72));
+    font.setPixelSize(prevPx);font.setBold(false);
+    QFontMetrics prevZhFont(font);
+    prevZhLines=(hasText && style.twoLine && hasPrevious)?captionLines(previousFinal.zh,font,column):QStringList{};
+    prevEnLines.clear();
+
     const int available=std::max(zhFont.height()+enFont.height(),screen()->availableGeometry().height()-84);
-    const int zhHeight=zhFont.height(),enHeight=enFont.height();
+    const int zhHeight=zhFont.height(),enHeight=enFont.height(),prevHeight=prevZhFont.height();
+    // Reserve space for current Chinese and English first; keep up to 2 compact lines for previous final.
     const int enReserve=std::min(int(enLines.size())*enHeight,available/3);
     limitCaption(zhLines,std::max(1,(available-enReserve)/zhHeight),zhFont,column);
     limitCaption(enLines,std::max(1,(available-int(zhLines.size())*zhHeight)/enHeight),enFont,column);
+    const int currHeight=int(zhLines.size())*zhHeight+int(enLines.size())*enHeight+(enLines.empty()?0:6);
+    if(!prevZhLines.empty()){
+        const int roomForPrev=available-currHeight-14;
+        const int maxPrevLines=std::min(2,roomForPrev/prevHeight);
+        if(maxPrevLines<=0) prevZhLines.clear();
+        else limitCaption(prevZhLines,maxPrevLines,prevZhFont,column);
+    }
+
     int widest=0;
+    for(const auto& line:prevZhLines)widest=std::max(widest,prevZhFont.horizontalAdvance(line));
     for(const auto& line:zhLines)widest=std::max(widest,zhFont.horizontalAdvance(line));
     for(const auto& line:enLines)widest=std::max(widest,enFont.horizontalAdvance(line));
-    int w=std::min(width(),widest+54);
-    int h=int(zhLines.size())*zhHeight+int(enLines.size())*enHeight+28+(enLines.empty()?0:6);
-    int target=hasText?h+43:42;
+    const int prevBlock=prevZhLines.empty()?0:int(prevZhLines.size())*prevHeight+12;
+    int w=std::min(width(),std::max(180,widest+58));
+    int h=prevBlock+currHeight+36;
+    int target=hasText?h+50:44;
     if(height()!=target) {
         auto bottom=geometry().bottom();
         resize(width(),target);
         if(isVisible()) boundedMove(this,{x(),bottom-target+1});
     }
-    back=QRect((width()-w)/2,43,w,h);
+    back=QRect((width()-w)/2,4,w,h);
+    prevBack=prevZhLines.empty()?QRect():QRect(back.left()+18,back.top()+22+int(prevZhLines.size())*prevHeight+4,w-36,1);
+    arrange();
     update();
 }
 void Float::paintEvent(QPaintEvent*){
@@ -321,33 +890,115 @@ void Float::paintEvent(QPaintEvent*){
     if(web){
         p.setBrush(QColor(19,25,46,248));p.drawRoundedRect(rect(),16,16);
         p.setPen(QColor("#33405d"));p.drawLine(15,47,width()-15,47);
-        p.drawLine(width()-13,height()-6,width()-6,height()-13);
+        if(scanning){
+            const float lx=15.f+scanT*(width()-90.f);
+            QLinearGradient gl(lx,47,lx+60,47);
+            gl.setColorAt(0.0,QColor(101,86,239,0));
+            gl.setColorAt(0.5,QColor(79,227,200,235));
+            gl.setColorAt(1.0,QColor(101,86,239,0));
+            p.setPen(QPen(gl,2.2));
+            p.drawLine(QPointF(lx,47),QPointF(lx+60,47));
+        }
         return;
     }
     if(!hasText)return;
+    // Dynamic-island width easing during 220ms OutCubic caption transitions.
+    int drawW=back.width();
+    if(rollT<0.999f && animPrevW>0 && animTargetW>0){
+        drawW=int(animPrevW+(animTargetW-animPrevW)*rollT);
+    }
+    const QRect card((width()-drawW)/2,back.top(),drawW,back.height());
+    // Glass card fill + crisp 1px rim + subtle top grip pill.
     p.setBrush(QColor(11,16,33,style.opacity*255/100));
-    p.drawRoundedRect(back,14,14);
+    p.setPen(QPen(QColor(255,255,255,40),1.0));
+    p.drawRoundedRect(card.adjusted(0,0,-1,-1),16,16);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(255,255,255,58));
+    p.drawRoundedRect(QRectF(card.center().x()-15,card.top()+4,30,3),1.5,1.5);
+    // Reading-hold progress hairline at bottom edge of card.
+    if(!provisional && holdTargetMs>0){
+        const float ratio=std::clamp(float(sinceShown.elapsed())/float(holdTargetMs),0.f,1.f);
+        if(ratio>0.01f && ratio<1.f){
+            QLinearGradient pg(card.left()+16,0,card.right()-16,0);
+            pg.setColorAt(0.0,QColor("#6556ef"));
+            pg.setColorAt(1.0,QColor("#4fe3c8"));
+            p.setBrush(pg);
+            p.drawRoundedRect(QRectF(card.left()+16,card.bottom()-3,(card.width()-32)*ratio,2),1,1);
+        }
+    }
+    // Live streaming ("● 实时") or web track zero-latency sync ("● 同频") pill.
+    if((provisional || syncedWeb) && hasText){
+        auto lf=this->font();lf.setPixelSize(9);lf.setBold(true);p.setFont(lf);
+        const QRect lbox(card.left()+8,card.top()+4,46,14);
+        p.setBrush(syncedWeb?QColor(99,102,241,185):QColor(20,184,166,155));
+        p.setPen(QPen(syncedWeb?QColor(165,180,252,200):QColor(94,234,212,175),1));
+        p.drawRoundedRect(lbox,7,7);
+        p.setPen(QColor("#f5f7ff"));
+        p.drawText(lbox,Qt::AlignCenter,syncedWeb?syncBadgeText:QString("● 实时"));
+    }
+    // Pending queue badge ("● 待读 +N").
+    if(!pendingFinals.empty()){
+        const QString qtxt=QString("● 待读 +%1").arg(pendingFinals.size());
+        auto qf=this->font();qf.setPixelSize(9);qf.setBold(true);p.setFont(qf);
+        const QRect qbox(card.right()-62,card.top()+4,54,14);
+        p.setBrush(QColor(90,80,234,165));
+        p.setPen(QPen(QColor(171,164,255,165),1));
+        p.drawRoundedRect(qbox,7,7);
+        p.setPen(QColor("#eef0ff"));
+        p.drawText(qbox,Qt::AlignCenter,qtxt);
+    }
+
+    const int slidePrev=int((1.f-rollT)*18.f);
+    const int slideCurr=int((1.f-rollT)*11.f);
+    int top=card.top()+22;
     auto font=this->font();
+    if(!prevZhLines.empty()){
+        font.setPixelSize(std::max(13,int(style.px*.72)));font.setBold(false);
+        p.setPen(QColor(168,180,208,int(175+rollT*60)));p.setFont(font);
+        int row=p.fontMetrics().height();
+        for(const auto& line:prevZhLines){
+            p.drawText(QRect(32,top+slidePrev,width()-64,row),Qt::TextSingleLine|Qt::AlignCenter,line);
+            top+=row;
+        }
+        p.setPen(QColor(255,255,255,34));
+        p.drawLine(card.left()+18,prevBack.top(),card.right()-18,prevBack.top());
+        top+=12;
+    }
     font.setPixelSize(style.px);font.setBold(true);
-    p.setPen(QColor(provisional?"#c4cee8":"#f7f8ff"));p.setFont(font);
-    int top=55;
+    const int currAlpha=int(85+rollT*170);
+    QColor zhCol=provisional?QColor(218,232,255,currAlpha):QColor(247,248,255,currAlpha);
+    p.setPen(zhCol);p.setFont(font);
     auto drawLines=[&](const QStringList& lines){
         int row=p.fontMetrics().height();
         for(const auto& line:lines){
-            p.drawText(QRect(32,top,width()-64,row),Qt::TextSingleLine|Qt::AlignCenter,line);
+            p.drawText(QRect(32,top+slideCurr,width()-64,row),Qt::TextSingleLine|Qt::AlignCenter,line);
             top+=row;
         }
     };
     drawLines(zhLines);
     if(style.dual){
         font.setPixelSize(std::max(12,int(style.px*.63)));font.setBold(false);
-        p.setPen(QColor("#dee4f6"));p.setFont(font);
+        p.setPen(QColor(222,228,246,currAlpha));p.setFont(font);
         top+=6;drawLines(enLines);
     }
 }
-void Float::mousePressEvent(QMouseEvent* e){if(e->button()==Qt::LeftButton) windowHandle()->startSystemMove();}
+void Float::mousePressEvent(QMouseEvent* e){
+    if(e->button()==Qt::LeftButton){
+        dragging=true;
+        windowHandle()->startSystemMove();
+    }
+}
+void Float::mouseReleaseEvent(QMouseEvent* e){
+    QWidget::mouseReleaseEvent(e);
+    if(dragging && !web){
+        dragging=false;
+        style.hasSavedPos=true;
+        style.savedPos=QPoint(x(),geometry().bottom()-41);
+        controls.save();
+    }
+}
 void Float::wheelEvent(QWheelEvent* e){if(!web)fontDelta(e->angleDelta().y()>0?2:-2);}
-void Float::enterEvent(QEnterEvent*){hideBar.stop();bar->show();}
-void Float::leaveEvent(QEvent*){if(!web)hideBar.start(450);}
+void Float::enterEvent(QEnterEvent*){hideBar.stop();showBarSmooth(true);}
+void Float::leaveEvent(QEvent*){if(!web)hideBar.start(600);}
 void Float::closeEvent(QCloseEvent* e){e->ignore();controls.stop();}
 }

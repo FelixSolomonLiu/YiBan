@@ -1,0 +1,37 @@
+#pragma once
+#include <QString>
+#include <atomic>
+#include <windows.h>
+
+namespace yiban {
+
+enum class TranslatorKind { LocalLlm, LocalArgos, CustomApi };
+
+// Manages an optional 100% local llama-server.exe process bound strictly to 127.0.0.1:18433.
+// Uses a Windows Job Object with KILL_ON_JOB_CLOSE so the child never outlives YiBan.
+class LocalLlmServer {
+    HANDLE process=nullptr;
+    HANDLE job=nullptr;
+    quint16 activePort=18433;
+    QString activeModel;
+    std::atomic<bool> readyFlag=false;
+public:
+    LocalLlmServer()=default;
+    ~LocalLlmServer();
+    LocalLlmServer(const LocalLlmServer&)=delete;
+    LocalLlmServer& operator=(const LocalLlmServer&)=delete;
+
+    static QString findExecutable();
+    static QString findModel();
+    static bool available();
+
+    bool start(quint16 port=18433);
+    void stop();
+    bool isRunning() const { return process!=nullptr; }
+    bool isReady() const { return readyFlag.load(std::memory_order_relaxed); }
+    quint16 port() const { return activePort; }
+    QString modelName() const { return activeModel; }
+    QString endpointUrl() const { return QString("http://127.0.0.1:%1/v1").arg(activePort); }
+    bool probeReady();
+};
+}

@@ -86,8 +86,9 @@ int main(int argc,char** argv)try{
     until([&]{return result->toPlainText().contains("图书馆") && result->toPlainText().contains("免费");},"web OCR");
     std::cout<<result->toPlainText().toStdString()<<std::endl;
     if(!shots.isEmpty())reader->grab().save(shots+"/reader.png");
-    auto toggle=at(reader,reader->width()/2-17,20);
-    if(!toggle->toolTip().contains("暂停"))throw std::runtime_error("pause button");
+    QPushButton* toggle=nullptr;
+    for(auto b:reader->findChildren<QPushButton*>()) if(b->toolTip().contains("暂停")){toggle=b;break;}
+    if(!toggle)throw std::runtime_error("pause button");
     toggle->click();
     card.setText("<div style='font-size:27px;font-weight:700;'>A trip to London</div><br>The next train will leave in ten minutes.<br>Please bring your ticket with you.");
     spin(1200);
