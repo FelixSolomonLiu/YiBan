@@ -128,6 +128,7 @@ std::vector<Endpoint> speakers() {
 void loopback(std::stop_token stop,QString id,bool precise,const AudioCallbacks& cb) {
     ComScope com;
     check(com.hr);
+    if(stop.stop_requested())return;
     auto api=enumerator();
     ComPtr<IMMDevice> endpoint;
     if(id.isEmpty()) check(api->GetDefaultAudioEndpoint(eRender,eConsole,&endpoint));
@@ -139,7 +140,9 @@ void loopback(std::stop_token stop,QString id,bool precise,const AudioCallbacks&
     check(client->GetMixFormat(&format));
     std::unique_ptr<WAVEFORMATEX,decltype(&CoTaskMemFree)> fmt(format,CoTaskMemFree);
     Downmix mix(format);
+    if(stop.stop_requested())return;
     Segmenter segment(precise,cb.submit);
+    if(stop.stop_requested())return;
     Resampler resample(int(format->nSamplesPerSec),segment);
     std::unique_ptr<void,decltype(&CloseHandle)> event(CreateEventW(nullptr,FALSE,FALSE,nullptr),CloseHandle);
     if(!event) throw std::runtime_error("No WASAPI event handle");

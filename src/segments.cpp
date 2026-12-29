@@ -65,6 +65,7 @@ struct Segmenter::State {
     std::deque<Frame> pre;
     std::vector<Frame> speech;
     size_t used=0, quiet=0, voiced=0, draftAt=0;
+    quint64 segment=0;
     const size_t stride;
     Frame frame{};
     float peak=.02f;
@@ -73,7 +74,7 @@ struct Segmenter::State {
         speech.reserve(220);
     }
     void send(size_t count,bool final) {
-        Clip clip{{},final};
+        Clip clip{{},final,segment};
         clip.pcm.reserve(count*step);
         for(size_t i=0;i<count;++i)
             clip.pcm.insert(clip.pcm.end(),speech[i].begin(),speech[i].end());
@@ -89,6 +90,7 @@ struct Segmenter::State {
                 pre.push_back(frame);
                 return;
             }
+            ++segment;
             speech.assign(pre.begin(),pre.end());
             pre.clear();
             voiced=quiet=0;

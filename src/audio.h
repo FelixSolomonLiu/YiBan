@@ -8,7 +8,7 @@
 
 namespace yiban {
 struct Endpoint { QString id, label; };
-struct Clip { std::vector<float> pcm; bool final; };
+struct Clip { std::vector<float> pcm; bool final; quint64 segment=0; };
 using Submit = std::function<void(Clip)>;
 struct AudioCallbacks {
     Submit submit;

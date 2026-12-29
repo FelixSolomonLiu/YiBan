@@ -95,7 +95,7 @@ int main(int argc,char** argv)try{
     toggle->click();
     until([&]{return result->toPlainText().contains("伦敦");},"resume & scroll");
     std::cout<<result->toPlainText().toStdString()<<std::endl;
-    at(reader,reader->width()/2+198,20)->click();
+    for(auto stop:reader->findChildren<QPushButton*>())if(stop->toolTip().startsWith("停止")){stop->click();break;}
     until([&]{return panel.isVisible();},"stop");
     panel.close();spin(60);
     return 0;

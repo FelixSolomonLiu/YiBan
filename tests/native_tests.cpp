@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <psapi.h>
 #include <iostream>
+#include <QtEndian>
 using namespace yiban;
 void require(bool ok,const char* context){if(!ok) throw std::runtime_error(context);}
 int main(int argc,char** argv) try{
@@ -18,7 +19,7 @@ int main(int argc,char** argv) try{
     const auto args=app.arguments();
     require(Engine::split("Dr. Smith is here. Welcome!").size()==2,"split");
     require(Engine::split(QString(1000,'x')).join("").size()==1000,"long input");
-    require(Engine::trimEcho("I like the new green house. I like the new house.",1.8)=="I like the new green house.","decoder echo");
+    require(Engine::trimEcho("I like the new green house. I like the new house.",1.8)=="I like the new green house. I like the new house.","preserve qualifier");
     const QString change="I want to leave at 3. I want to leave at 5.";
     require(Engine::trimEcho(change,1.8)==change,"preserve different numbers");
     Engine engine;
@@ -45,9 +46,16 @@ int main(int argc,char** argv) try{
         if(!arg.endsWith(".wav")) continue;
         QFile file(arg);require(file.open(QIODevice::ReadOnly),"WAV");
         auto data=file.readAll();
-        auto pos=data.indexOf("data");require(pos>0,"PCM");
+        auto pos=data.indexOf("data",36);require(pos>0 && pos+8<=data.size() &&
+            data.startsWith("RIFF") && data.mid(8,4)=="WAVE" &&
+            qFromLittleEndian<quint16>(data.constData()+20)==1 &&
+            qFromLittleEndian<quint16>(data.constData()+22)==1 &&
+            qFromLittleEndian<quint32>(data.constData()+24)==16000 &&
+            qFromLittleEndian<quint16>(data.constData()+34)==16,"Requires PCM 16-bit mono 16kHz WAV");
+        auto bytes=qFromLittleEndian<quint32>(data.constData()+pos+4);
+        require(bytes>0 && bytes%2==0 && bytes<=data.size()-pos-8,"WAV data length");
         std::vector<float> samples;
-        for(qsizetype i=pos+8;i+1<data.size();i+=2)
+        for(qsizetype i=pos+8;i+1<pos+8+bytes;i+=2)
             samples.push_back(short(uchar(data.at(i))+256*uchar(data.at(i+1)))/32768.f);
         int before=final;
         for(float f:samples) vad.push(f);

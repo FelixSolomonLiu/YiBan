@@ -1,14 +1,14 @@
 ﻿; Build with Inno Setup 6 (Unicode). No elevated privileges are required.
-#define Version "2.0.0"
+#define Version "2.1.0"
 [Setup]
 AppId=FelixSolomonLiu.YiBan.Native
-AppName=译伴 2.0
+AppName=译伴 2.1
 AppVersion={#Version}
 AppPublisher=FelixSolomonLiu
 AppPublisherURL=https://github.com/FelixSolomonLiu/YiBan
 AppSupportURL=https://github.com/FelixSolomonLiu/YiBan/issues
 DefaultDirName={localappdata}\Programs\YiBan2
-DefaultGroupName=译伴 2.0
+DefaultGroupName=译伴 2.1
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -35,9 +35,9 @@ Name: desktopicon; Description: "在桌面创建译伴快捷方式"; Check: not 
 Source: "..\build\YiBan\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\译伴 2.0"; Filename: "{app}\译伴.exe"; Check: not Portable
+Name: "{group}\译伴 2.1"; Filename: "{app}\译伴.exe"; Check: not Portable
 Name: "{group}\快速上手"; Filename: "{app}\快速上手.html"; Check: not Portable
-Name: "{userdesktop}\译伴 2.0"; Filename: "{app}\译伴.exe"; Tasks: desktopicon; Check: not Portable
+Name: "{userdesktop}\译伴 2.1"; Filename: "{app}\译伴.exe"; Tasks: desktopicon; Check: not Portable
 
 [Run]
 Filename: "{app}\译伴.exe"; Description: "打开译伴"; Flags: postinstall nowait skipifsilent

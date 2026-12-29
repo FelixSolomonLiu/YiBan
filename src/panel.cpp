@@ -12,6 +12,7 @@
 #include <QFontMetrics>
 #include <QVBoxLayout>
 #include <QMessageBox>
+#include <QAbstractItemView>
 #include <windows.h>
 
 namespace yiban {
@@ -43,7 +44,7 @@ Panel::Panel():
     prefs(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/preferences.ini",QSettings::IniFormat),
     lake("assets/lake.png"),jobs([this](int token,QString text){fail(token,text);}) {
     setAttribute(Qt::WA_TranslucentBackground);
-    setFixedSize(608,644);
+    resize(608,644);
     setWindowTitle("译伴 · 实时翻译");
     for(int i=0;i<2;i++){
         QString prefix=i?"page/":"video/";
@@ -51,9 +52,25 @@ Panel::Panel():
         styles[i].px=std::clamp(prefs.value(prefix+"size",styles[i].px).toInt(),i?12:16,i?34:46);
     }
     styles[0].opacity=std::clamp(prefs.value("video/opacity",82).toInt(),45,100);
+    styles[0].finalOnly=prefs.value("video/finalOnly",false).toBool();
+    setStyleSheet("QPushButton:focus{outline:2px solid #7060ea;outline-offset:-3px;}");
     for(int k=0;k<4;k++)
         hotkeys[k]=RegisterHotKey(reinterpret_cast<HWND>(winId()),430+k,MOD_NOREPEAT|MOD_CONTROL,VK_F8+k);
     layoutPanel();
+    fitWindow();
+    captureExcluded=SetWindowDisplayAffinity(reinterpret_cast<HWND>(winId()),0x11);
+    workAreaChanged=connect(screen(),&QScreen::availableGeometryChanged,this,&Panel::fitWindow);
+    if(windowHandle())connect(windowHandle(),&QWindow::screenChanged,this,[this](QScreen* next){
+        disconnect(workAreaChanged);
+        if(next){
+            workAreaChanged=connect(next,&QScreen::availableGeometryChanged,this,&Panel::fitWindow);
+            fitWindow();
+        }
+    });
+    auto discover=new QTimer(this);
+    discover->setInterval(3000);
+    connect(discover,&QTimer::timeout,this,[this]{if(!live && isVisible() && mode==Video)refreshDevices();});
+    discover->start();
     switchTo(Video);
     typing.setSingleShot(true);
     connect(&typing,&QTimer::timeout,this,[this]{runText();});
@@ -62,8 +79,8 @@ Panel::Panel():
         if((live && display==screen) || !pads.empty()) stop();
     });
     tray.setIcon(windowIcon());
-    tray.setToolTip("译伴 2.0 · 本地英中翻译");
-    menu.addAction("返回主窗口",this,[this]{stop();});
+    tray.setToolTip("译伴 2.1 · 本地英中翻译");
+    menu.addAction("返回主窗口",this,[this]{activateSession();});
     menu.addAction("视频翻译    Ctrl + F8",this,[this]{videoKey();});
     menu.addAction("框选网页    Ctrl + F9",this,[this]{selectArea();});
     menu.addAction("暂停 / 继续    Ctrl + F10",this,[this]{pause();});
@@ -72,7 +89,7 @@ Panel::Panel():
     menu.addAction("退出",this,[this]{close();});
     tray.setContextMenu(&menu);
     connect(&tray,&QSystemTrayIcon::activated,this,[this](auto reason){
-        if(reason==QSystemTrayIcon::Trigger || reason==QSystemTrayIcon::DoubleClick)stop();
+        if(reason==QSystemTrayIcon::Trigger || reason==QSystemTrayIcon::DoubleClick)activateSession();
     });
     tray.show();
     QStringList conflicts;
@@ -91,18 +108,25 @@ void Panel::layoutPanel(){
     logo->setPixmap(QIcon("assets/logo.png").pixmap(QSize(40,40),devicePixelRatioF()));
     label(this,{72,11,58,46},"译伴",23,ink,true);
     label(this,{127,13,140,43},"实时翻译",13,muted);
-    label(this,{199,21,47,28},"2.0",12,purple,true);
+    label(this,{199,21,47,28},"2.1",12,purple,true);
     button(this,{417,17,34,34},"","history","本次记录",[this]{showHistory();});
     button(this,{456,17,34,34},"","help","快速上手",[]{
         QDesktopServices::openUrl(QUrl::fromLocalFile(QDir::current().absoluteFilePath("快速上手.html")));
     });
     button(this,{511,17,34,34},"","min","最小化",[this]{showMinimized();});
     button(this,{550,17,34,34},"","close","退出",[this]{close();});
+    bodyScroll=new QScrollArea(this);
+    bodyScroll->setFrameShape(QFrame::NoFrame);
+    bodyScroll->setStyleSheet("QScrollArea{background:transparent;border:0;}");
+    body=new QWidget;
+    bodyScroll->setWidget(body);
+    body->setAutoFillBackground(false);
+    bodyScroll->viewport()->setAutoFillBackground(false);
     for(int i=0;i<3;i++){
         tabs[i]=button(this,{29+185*i,77,180,43},"  "+tabText[i],"",tabText[i],[this,i]{switchTo(Mode(i));});
         tabs[i]->setIconSize({20,20});
-        pages[i]=new QWidget(this);
-        pages[i]->setGeometry(25,125,558,403);
+        pages[i]=new QWidget(body);
+        pages[i]->setGeometry(0,0,558,403);
         label(pages[i],{3,3,40,39},"英语",14,ink,true);
         glyph(pages[i],{45,14,18,18},"arrow");
         label(pages[i],{74,3,90,39},"简体中文",14,ink,true);
@@ -123,18 +147,23 @@ void Panel::layoutPanel(){
     const QString editStyle="QPlainTextEdit{background:white;border:1px solid #dfe4f4;border-radius:12px;padding:9px;font-size:16px;color:#182747;selection-background-color:#5e55ea;}QPlainTextEdit:focus{border:1px solid #8884fb;}";
     source=new QPlainTextEdit(text);
     source->setGeometry(0,84,558,138);source->setStyleSheet(editStyle);
+    source->setTabChangesFocus(true);
     source->setPlaceholderText("输入英文，或在这里粘贴网页中的段落…");
     target=new QPlainTextEdit(text);
     target->setGeometry(0,264,558,138);target->setStyleSheet(editStyle);
     target->setReadOnly(true);
+    target->setTabChangesFocus(true);
     target->setPlaceholderText("译文将显示在这里");
     button(text,{419,47,64,33}," 清空","trash","清空文本",[this]{source->clear();});
     button(text,{488,47,69,33}," 粘贴","paste","从剪贴板粘贴",[this]{source->paste();});
-    button(text,{462,225,94,33}," 复制译文","copy","复制全部译文",[this]{
-        if(!target->toPlainText().isEmpty()){QApplication::clipboard()->setText(target->toPlainText());hint->setText("已复制译文");}
+    button(text,{462,225,94,33}," 复制译文","copy","复制当前显示的译文",[this]{
+        if(!target->toPlainText().isEmpty()){
+            QApplication::clipboard()->setText(target->toPlainText());
+            hint->setText(textComplete?"已复制全部译文":"已复制当前已译部分");
+        }
     });
     connect(source,&QPlainTextEdit::textChanged,this,[this]{
-        jobs.cancel();typing.stop();
+        jobs.cancel();typing.stop();textComplete=false;
         target->clear();
         if(source->document()->isEmpty()){hint->setText(tips[Text]);return;}
         hint->setText("等待输入完成…");typing.start(450);
@@ -190,6 +219,7 @@ void Panel::options(int i){
     button(panel,{514,355,30,32},"","plus","增大字号",[adjust]{adjust(2);});
 }
 void Panel::switchTo(Mode page){
+    if(live)stop(false);
     typing.stop();
     jobs.cancel();
     mode=page;
@@ -208,9 +238,10 @@ void Panel::switchTo(Mode page){
     keyHint->setText(page==Web?"Ctrl + F9":"Ctrl + F8");
     hint->setText(tips[page]);
     updateControls();
+    resizeEvent(nullptr);
     if(page==Text){
         source->setFocus();
-        if(!source->document()->isEmpty() && target->document()->isEmpty())typing.start(200);
+        if(!source->document()->isEmpty() && !textComplete)typing.start(200);
     }
 }
 void Panel::updateControls(){
@@ -220,6 +251,75 @@ void Panel::updateControls(){
     }
     update();
 }
+void Panel::refreshDevices(){
+    if(device->view()->isVisible())return;
+    auto selected=device->currentData().toString();
+    try{
+        auto available=speakers();
+        bool unchanged=device->count()==int(available.size())+1;
+        for(int i=0;unchanged && i<int(available.size());++i)
+            unchanged=device->itemData(i+1).toString()==available[i].id &&
+                      device->itemData(i+1,Qt::ToolTipRole).toString()==available[i].label;
+        if(unchanged)return;
+        device->clear();device->addItem("系统默认播放设备",QString());
+        for(const auto& e:available){
+            device->addItem(device->fontMetrics().elidedText(e.label,Qt::ElideRight,250),e.id);
+            device->setItemData(device->count()-1,e.label,Qt::ToolTipRole);
+        }
+        int index=device->findData(selected);
+        device->setCurrentIndex(std::max(0,index));
+        if(index<0 && !selected.isEmpty()){
+            device->setToolTip("上次设备已断开，请确认当前播放设备后再开始");
+            hint->setText("上次设备已断开，已选择系统默认设备，请确认后再开始");
+        }
+    }catch(const std::exception&){device->setToolTip("设备不可用，请连接扬声器或耳机");}
+}
+void Panel::fitWindow(){
+    auto available=screen()->availableGeometry();
+    resize(std::min(608,available.width()),std::min(644,available.height()));
+    boundedMove(this,pos());
+}
+void Panel::resizeEvent(QResizeEvent*){
+    if(!run || !hint)return;
+    int delta=height()-644;
+    int bodyDelta=std::max(delta,-144);
+    int dx=width()-608;
+    run->setGeometry(25,545+delta,width()-50,53);
+    hint->setGeometry(25,601+delta,width()-50,35);
+    keyHint->move(461+dx,13);
+    for(auto b:findChildren<QPushButton*>(QString(),Qt::FindDirectChildrenOnly)){
+        if(b->y()!=17)continue;
+        if(!b->property("headerX").isValid())b->setProperty("headerX",b->x());
+        b->move(b->property("headerX").toInt()+dx,17);
+    }
+    for(auto l:findChildren<QLabel*>(QString(),Qt::FindDirectChildrenOnly)){
+        if(l->text()=="2.1")l->setVisible(width()>=465);
+        if(l->text()=="实时翻译")l->setVisible(width()>=425);
+    }
+    bodyScroll->setGeometry(25,125,width()-50,std::max(30,403+delta));
+    body->resize(558,403+bodyDelta);
+    for(int i=0;i<3;++i){
+        int tabStep=(width()-53)/3;
+        tabs[i]->setGeometry(29+tabStep*i,77,tabStep-5,43);
+        auto children=pages[i]->findChildren<QWidget*>(QString(),Qt::FindDirectChildrenOnly);
+        for(auto child:children){
+            if(!child->property("baseRect").isValid())child->setProperty("baseRect",child->geometry());
+            auto base=child->property("baseRect").toRect();
+            if(i==2){
+                if(base.y()>=225)base.translate(0,bodyDelta/2);
+                if(qobject_cast<QPlainTextEdit*>(child))base.setHeight(std::max(48,base.height()+bodyDelta/2));
+            }else if(base.y()>=255)base.translate(0,bodyDelta);
+            else if(base.y()>45)child->setVisible(delta==0 && mode==i);
+            child->setGeometry(base);
+        }
+        pages[i]->resize(body->size());
+
+    }
+}
+void Panel::activateSession(){
+    if(live && floating){floating->show();floating->raise();floating->activateWindow();return;}
+    restoreWindow();
+}
 void Panel::save(){
     for(int i=0;i<2;++i){
         QString prefix=i?"page/":"video/";
@@ -227,6 +327,7 @@ void Panel::save(){
         prefs.setValue(prefix+"size",styles[i].px);
     }
     prefs.setValue("video/opacity",styles[0].opacity);
+    prefs.setValue("video/finalOnly",styles[0].finalOnly);
     prefs.setValue("output",device->currentData().toString());
     prefs.setValue("precise",speed->currentIndex()==1);
     prefs.setValue("interval",period->currentIndex());
@@ -236,14 +337,15 @@ void Panel::paintEvent(QPaintEvent*){
     QPainter p(this);
     p.setRenderHints(QPainter::Antialiasing|QPainter::SmoothPixmapTransform);
     QLinearGradient bg(0,0,608,644);bg.setColorAt(0,QColor("#f1f2fd"));bg.setColorAt(.46,QColor("#f9faff"));bg.setColorAt(1,QColor("#f4f6ff"));
-    p.setBrush(bg);p.setPen(QColor("#d7ddf3"));p.drawRoundedRect(QRectF(.5,.5,607,643),22,22);
-    p.setPen(QColor("#d1d7eb"));p.drawLine(501,28,501,41);
-    p.setPen(Qt::NoPen);p.setBrush(QColor("#ebeef7"));p.drawRoundedRect(25,73,558,51,14,14);
-    if(mode==Text)return;
+    p.setBrush(bg);p.setPen(QColor("#d7ddf3"));p.drawRoundedRect(QRectF(.5,.5,width()-1,height()-1),22,22);
+    p.setPen(QColor("#d1d7eb"));p.drawLine(width()-107,28,width()-107,41);
+    p.setPen(Qt::NoPen);p.setBrush(QColor("#ebeef7"));p.drawRoundedRect(25,73,width()-50,51,14,14);
+    if(mode==Text || width()<608 || height()<500)return;
     p.setBrush(Qt::white);p.setPen(QColor("#dfe4f3"));
-    p.drawRoundedRect(25,369,558,157,15,15);
+    p.drawRoundedRect(25,369+height()-644,558,157,15,15);
     p.setPen(QColor("#edeff7"));
-    for(int y:{422,471})p.drawLine(42,y,567,y);
+    for(int y:{422,471})p.drawLine(42,y+height()-644,567,y+height()-644);
+    if(height()<644)return;
     if(mode==Web){
         p.setPen(QColor("#dfe4f3"));p.drawRoundedRect(25,173,558,183,15,15);
         p.setPen(QPen(QColor("#9e98ff"),1.7,Qt::DashLine));p.setBrush(QColor("#f7f7ff"));

@@ -85,11 +85,11 @@ public:
         }
     }
 
-    ct::StorageView features(std::span<const float> data, float peak) {
+    ct::StorageView features(std::span<const float> data, float peak, int minimum=600) {
         constexpr int left=960, right=4100, half=fftSize/2;
         const int n=int(data.size());
         const int active=(n+left+right+hop)/hop;
-        const int frames=std::max(600,((active+99)/100)*100);
+        const int frames=std::max(minimum,((active+99)/100)*100);
         padded.assign(active*hop+fftSize,0.f);
         const float gain=std::min(120.f,.82f/peak);
         for(int i=0;i<n;++i) padded[half+left+i]=gain*data[i];
@@ -159,7 +159,7 @@ QString polish(const Words& pieces,const QString& src) {
 }
 
 const QHash<QString,QString> glossary={
-    {"sign in","登录"},{"log in","登录"},{"sign up","注册"},{"sign out","退出登录"},{"log out","退出登录"},
+    {"sign in","登录"},{"log in","登录"},{"login","登录"},{"sign up","注册"},{"sign out","退出登录"},{"log out","退出登录"},
     {"home","首页"},{"back","返回"},{"next","下一步"},{"search","搜索"},{"help","帮助"},{"download","下载"},
     {"downloads","下载"},{"settings","设置"},{"share","分享"},{"subscribe","订阅"},{"save","保存"},
     {"read more","阅读全文"},{"learn more","了解更多"},{"show more","显示更多"},{"show less","收起"},
@@ -182,7 +182,7 @@ struct Engine::Impl {
     void prepareText() {
         if(translator) return;
         if(!tokenizer.Load("models/en-zh/sentencepiece.model").ok())
-            throw std::runtime_error("Missing or damaged English-Chinese tokenizer");
+            throw std::runtime_error("缺少或损坏英中分词模型，请重新安装完整程序或恢复 models/en-zh/sentencepiece.model");
         translator=std::make_unique<ct::Translator>("models/en-zh/model", ct::Device::CPU,ct::ComputeType::INT8,
                                                    std::vector<int>{0},false,pool);
     }
@@ -212,35 +212,45 @@ QString Engine::recognize(std::span<const float> samples,bool final) {
     while(first<samples.size() && std::abs(samples[first])<peak*.015f) ++first;
     constexpr size_t margin=rate*9/100;
     if(first>margin)samples=samples.subspan(first-margin);
+    size_t last=samples.size();
+    while(last>0 && std::abs(samples[last-1])<peak*.015f) --last;
+    if(last+1600<samples.size()) samples=samples.first(last+1600);
     auto mel=impl->mel.features(samples,peak);
     ct::models::WhisperOptions opts;
     opts.beam_size=final?2:1;
     opts.max_length=86;
+    opts.length_penalty=1.f;
     opts.return_scores=opts.return_no_speech_prob=true;
     opts.no_repeat_ngram_size=5;
 
     auto r=impl->speech->generate(mel,std::vector<std::vector<size_t>>{{50257,50362}},opts)[0].get();
-    if(r.sequences.empty() || r.scores.empty() || r.scores[0]<-1.05f ||
-       (r.no_speech_prob>.58f && r.scores[0]<-.45f)) return {};
+    if(r.sequences.empty() || r.scores.empty() || r.sequences.front().empty())return {};
+    const float score=r.scores[0];
+    if(score<-1.05f || (r.no_speech_prob>.58f && score<-.45f))return {};
     QString s=decode(r.sequences.front());
     static const QRegularExpression words("[A-Za-z0-9]");
     if(!s.contains(words) || size_t(s.size())>45+samples.size()*25/rate) return {};
+    auto clauses=split(s);
+    if(final && clauses.size()>1 &&
+       clauses[0].section(' ',0,2).compare(clauses[1].section(' ',0,2),Qt::CaseInsensitive)==0){
+        // Re-decode suspicious short-window echoes with Whisper's full context.
+        // Do not delete a clause based on word overlap, which can erase corrections.
+        auto full=impl->mel.features(samples,peak,3000);
+        auto retry=impl->speech->generate(full,std::vector<std::vector<size_t>>{{50257,50362}},opts)[0].get();
+        if(!retry.sequences.empty() && !retry.scores.empty() && retry.scores[0]>=-1.05f){
+            auto candidate=decode(retry.sequences.front());
+            if(!candidate.isEmpty())s=candidate;
+        }
+    }
     return trimEcho(s,double(samples.size())/rate);
 }
 
 QString Engine::trimEcho(const QString& text, double seconds){
-    // An implausibly dense short clip can contain a second copy of the same
-    // sentence with a few words missing. Keep new words and distinct numbers.
     if(seconds>=4.)return text;
     auto lines=split(text);
     if(lines.size()!=2)return text;
-    static const QRegularExpression separators("[^a-z0-9']+");
-    auto words=[&](const QString& s){return s.toLower().split(separators,Qt::SkipEmptyParts);};
-    auto a=words(lines[0]),b=words(lines[1]);
-    if(b.size()<5 || b.size()>a.size() || a.size()+b.size()<=4.9*seconds ||
-       a.size()-b.size()>3 || a[0]!=b[0] || a[1]!=b[1])return text;
-    int pos=0;
-    for(auto& word:a)if(word==b[pos] && ++pos==b.size())return lines[0];
+    // Only exact repeats are interchangeable. Negation, qualifiers and numbers matter.
+    if(lines[0].compare(lines[1],Qt::CaseInsensitive)==0)return lines[0];
     return text;
 }
 
@@ -252,7 +262,10 @@ QStringList Engine::split(const QString& text) {
         while(s.size()>330) {
             int cut=std::max({int(s.lastIndexOf(", ",319)),int(s.lastIndexOf("; ",319)),int(s.lastIndexOf(": ",319))})+1;
             if(cut<145) cut=int(s.lastIndexOf(' ',319));
-            if(cut<130) cut=310;
+            if(cut<130) {
+                cut=int(s.indexOf(' ',310));
+                if(cut<0)break;
+            }
             parts<<s.left(cut).trimmed();
             s=s.mid(cut).trimmed();
         }
@@ -265,7 +278,8 @@ QStringList Engine::split(const QString& text) {
         while(matches.hasNext()) {
             auto m=matches.next();
             const auto part=line.mid(pos,m.capturedStart()-pos);
-            if(part.contains(abbr)) continue;
+            static const QRegularExpression timeEnd("\\b[ap]\\.m\\.$",QRegularExpression::CaseInsensitiveOption);
+            if(part.contains(abbr) && !part.contains(timeEnd)) continue;
             add(part); pos=m.capturedEnd();
         }
         add(line.mid(pos));
@@ -273,8 +287,9 @@ QStringList Engine::split(const QString& text) {
     return parts;
 }
 
-Pairs Engine::translate(const QStringList& lines,bool draft) {
+Pairs Engine::translatePlain(const QStringList& lines,bool draft) {
     static const QRegularExpression latin("[a-zA-Z]");
+    static const QRegularExpression singleLabel("^[A-Z]$");
     static const QRegularExpression link("^(?:(?:https?://|www\\.)\\S+|\\S+@\\S+\\.\\S+)$");
     const auto keyPrefix=draft?QChar('D'):QChar('F');
     Pairs result;
@@ -284,7 +299,7 @@ Pairs Engine::translate(const QStringList& lines,bool draft) {
         QString translated;
         if(auto* found=impl->cache.object(keyPrefix+line)) translated=*found;
         else if(auto known=glossary.constFind(line.toCaseFolded());known!=glossary.cend()) translated=known.value();
-        else if(!line.contains(latin) || line.contains(link)) translated=line;
+        else if(!line.contains(latin) || line.contains(singleLabel) || line.contains(link) || (line.size()>330 && !line.contains(' '))) translated=line;
         else {
             impl->prepareText();
             input.emplace_back(impl->tokenizer.EncodeAsPieces(line.toStdString()));
@@ -307,6 +322,110 @@ Pairs Engine::translate(const QStringList& lines,bool draft) {
         }
     }
     return result;
+}
+
+Pairs Engine::translate(const QStringList& lines,bool draft) {
+    // Protect immutable spans before inference and before Chinese punctuation normalization.
+    // Numeric markers keep the surrounding sentence together during translation.
+    static const QRegularExpression protectedSpan(
+        R"((?:https?://|www\.)[^\s<>"'，。！？]+|)"
+        R"([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|)"
+        R"(\bv?\d+(?:\.\d+){2,}\b|\b\d{4}-\d{2}-\d{2}\b|)"
+        R"((?:\+\d{1,3}[- ])?(?:\(\d{3}\)\s*|\d{3}-)\d{3}-\d{4}\b|)"
+        R"([A-Z][A-Z0-9]*[-_.][A-Z0-9._-]+|[A-Za-z]+\d[A-Za-z0-9]*|C\+\+|C#|)"
+        R"([+−-]?[$€£¥]\s*[+−-]?\d+(?:[,.]\d+)*|)"
+        R"(\d+(?:\.\d+)?[–—-]\d+(?:\.\d+)?(?:\s*(?:km|kg|cm|mm|mi|m)\b)?|)"
+        R"([+−-]?\d+(?:[,.]\d+)*(?:°[CF]|%)|[+−-]\d+(?:[,.]\d+)*|\b(?:USD|EUR|GBP)\b)");
+    // Normalize a productive idiom rather than adding a translation of one test sentence.
+    static const QRegularExpression enthusiasm(
+        R"(\b(I|we)\s+(?:can't|cannot|can not|couldn't|could not)\s+(recommend|praise|thank|appreciate)\s+([^.!?;,\n]{1,100}?)\s+enough(?=[.!?;,\n]|$))",
+        QRegularExpression::CaseInsensitiveOption);
+    std::vector<QStringList> saved;
+    QStringList masked;
+    for(auto line:lines){
+        auto idioms=enthusiasm.globalMatch(line);
+        QString phrasing;
+        qsizetype unchanged=0;
+        while(idioms.hasNext()){
+            auto idiom=idioms.next();
+            auto object=idiom.captured(3);
+            static const QRegularExpression clause(
+                R"(\b(unless|because|if|when|while|that|who|which|until|after|before|have|has|had|is|are|was|were|do|does|did|can|will|would|should|could|not|never)\b)",
+                QRegularExpression::CaseInsensitiveOption);
+            if(object.contains(clause))continue;
+            phrasing+=line.mid(unchanged,idiom.capturedStart()-unchanged);
+            phrasing+=idiom.captured(1)+" strongly "+idiom.captured(2)+" "+object;
+            unchanged=idiom.capturedEnd();
+        }
+        if(unchanged)line=phrasing+line.mid(unchanged);
+        QString replacement;
+        QStringList values;
+        qsizetype cursor=0;
+        auto matches=protectedSpan.globalMatch(line);
+        while(matches.hasNext()){
+            auto match=matches.next();
+            auto token=match.captured();
+            while(!token.isEmpty() && QString(".,!?:;").contains(token.back()))token.chop(1);
+            if(token.isEmpty())continue;
+            replacement+=line.mid(cursor,match.capturedStart()-cursor);
+            replacement+=QString::number(975310001+values.size());
+            values<<token;
+            cursor=match.capturedStart()+token.size();
+        }
+        replacement+=line.mid(cursor);
+        masked<<replacement;saved.push_back(std::move(values));
+    }
+    auto translated=translatePlain(masked,draft);
+    Pairs out;
+    for(int i=0;i<lines.size();++i){
+        QString text=translated.at(i).zh;
+        if(saved[i].empty() && text==lines[i]){
+            out.push_back({lines[i],text});
+            continue;
+        }
+        bool valid=true;
+        for(int j=0;j<saved[i].size();++j){
+            auto marker=QString::number(975310001+j);
+            QString pattern;
+            for(auto c:marker){if(!pattern.isEmpty())pattern+="[\\s,，]*";pattern+=c;}
+            QRegularExpression re(pattern);
+            auto found=re.globalMatch(text);int count=0;
+            while(found.hasNext()){found.next();++count;}
+            if(count!=1){valid=false;break;}
+            auto m=re.match(text);text.replace(m.capturedStart(),m.capturedLength(),saved[i][j]);
+        }
+        static const QRegularExpression numeric(R"([+−-]?\d+(?:[,.]\d+)*)");
+        auto normalize=[](QString n){return n.remove(',').replace(QChar(0x2212),'-');};
+        QStringList sourceValues,outputValues;
+        auto numbers=numeric.globalMatch(lines[i]);
+        while(numbers.hasNext())sourceValues<<normalize(numbers.next().captured());
+        // English month names can legitimately become numeric months in Chinese.
+        static const QStringList months={"January","February","March","April","May","June",
+            "July","August","September","October","November","December"};
+        static const QRegularExpression monthName("\\b("+months.join('|')+")\\s+(?=\\d)",QRegularExpression::CaseInsensitiveOption);
+        auto namedMonths=monthName.globalMatch(lines[i].toLower());
+        while(namedMonths.hasNext()){
+            auto name=namedMonths.next().captured(1);
+            name[0]=name[0].toUpper();
+            sourceValues<<QString::number(months.indexOf(name)+1);
+        }
+        static const QRegularExpression groupSpace(R"((?<=\d)[ \x{00a0}](?=\d{3}(?:\D|$)))");
+        auto outputs=numeric.globalMatch(text);
+        while(outputs.hasNext())outputValues<<normalize(outputs.next().captured());
+        std::sort(sourceValues.begin(),sourceValues.end());
+        std::sort(outputValues.begin(),outputValues.end());
+        if(sourceValues!=outputValues){
+            outputValues.clear();
+            auto compact=text;
+            auto joined=numeric.globalMatch(compact.remove(groupSpace));
+            while(joined.hasNext())outputValues<<normalize(joined.next().captured());
+            std::sort(outputValues.begin(),outputValues.end());
+            if(sourceValues!=outputValues)valid=false;
+        }
+        if(!valid)text="〔请核对原文〕"+lines[i];
+        out.push_back({lines[i],text});
+    }
+    return out;
 }
 
 QString Engine::sentence(const QString& text,bool draft) {

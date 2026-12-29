@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(YiBan VERSION 2.0.0 LANGUAGES CXX RC)
+project(YiBan VERSION 2.1.0 LANGUAGES CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(DEPS "${CMAKE_SOURCE_DIR}/.deps" CACHE PATH "Native dependencies")

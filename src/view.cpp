@@ -11,6 +11,7 @@
 #include <QWindow>
 #include <QMouseEvent>
 #include <QScrollBar>
+#include <QTextLayout>
 #include <QSizeGrip>
 #include <windows.h>
 #include <cmath>
@@ -46,7 +47,8 @@ QPushButton* button(QWidget* owner,QRect rect,QString text,QString symbol,QStrin
     b->setCursor(Qt::PointingHandCursor);
     b->setToolTip(tip);
     b->setAccessibleName(tip);
-    b->setFocusPolicy(Qt::NoFocus);
+    b->setFocusPolicy(dark?Qt::NoFocus:Qt::StrongFocus);
+    b->setObjectName(tip);
     if(!symbol.isEmpty()) b->setIcon(icon(symbol,dark?"#eff1ff":"#56658a"));
     b->setIconSize({18,18});
     b->setStyleSheet(QString("QPushButton{background:transparent;border:none;border-radius:7px;color:%1;font-size:13px;font-weight:600;} QPushButton:hover{background:%2;} QPushButton:pressed{background:%3;}")
@@ -150,6 +152,17 @@ Float::Float(bool reader,Style& settings,Controls callbacks):
     tool("copy","","复制译文",[this]{
         if(!pairs.empty()){QApplication::clipboard()->setText(copyText(pairs));state("已复制译文");}
     });
+    if(!web){
+        auto finalMode=tool("","定","仅看定稿或显示暂译",[this]{
+            style.finalOnly=!style.finalOnly;
+            if(style.finalOnly && provisional){pairs.clear();hasText=false;provisional=false;refresh();}
+            state(style.finalOnly?"仅显示定稿":"暂译会随语音修正");
+            controls.save();
+        });
+        finalMode->setCheckable(true);
+        finalMode->setChecked(style.finalOnly);
+        finalMode->setStyleSheet(finalMode->styleSheet()+"QPushButton:checked{background:#5c55c9;border:1px solid #b5b0ff;}");
+    }
     tool("history","","本次记录",controls.history);
     tool("stop","","停止  Ctrl + F11",controls.stop);
     bar->setFixedWidth(x+5);
@@ -189,7 +202,8 @@ void Float::place(QRect area){
             y=area.bottom()+height()+16<space.bottom()?area.bottom()+16:space.top()+18;
         }
         boundedMove(this,QPoint(x,y));
-        if(!SetWindowDisplayAffinity(reinterpret_cast<HWND>(winId()),0x11)) state("请将浮窗移出选区");
+        protectedCapture=SetWindowDisplayAffinity(reinterpret_cast<HWND>(winId()),0x11);
+        if(!protectedCapture)state("请将浮窗移出选区");
     }else{
         resize(std::min(960,space.width()-20),height());
         boundedMove(this,{space.center().x()-width()/2,space.bottom()-height()-50});
@@ -201,22 +215,31 @@ void Float::state(QString msg){
     hint=msg;
     status->setText(paused?"已暂停":status->fontMetrics().elidedText(msg,Qt::ElideRight,status->width()));
     status->setToolTip(msg);
-    if(!web && !hasText)bar->show();
+    if(!web && (!hasText || provisional))bar->show();
 }
 void Float::level(float peak){
     if(!meter)return;
     int n=std::clamp(int(std::sqrt(peak)*14),1,6);
     meter->setText(QString(n,QChar(0x258e)));
 }
-void Float::content(Pairs lines,bool done){
+void Float::content(Pairs lines,bool done,bool newPage,quint64 segment){
+    if(!web && segment){
+        if(segment<latestSegment || (segment==latestSegment && segmentFinal))return;
+        latestSegment=segment;
+        segmentFinal=done;
+    }
+    if(!web && !done && style.finalOnly)return;
+    resetScroll=web && (newPage || (!done && (pairs.empty() || lines.size()<=pairs.size())));
+    provisional=!web && !done;
     pairs=std::move(lines);
     hasText=!pairs.empty();
     state(web?(hasText?(done?"正在跟随选区":"正在翻译…"):"未识别到英文"):(done?"正在听取声音":"实时识别中…"));
     refresh();
-    if(!web){clearAfter.start(7600);if(bar->isVisible())hideBar.start(1300);}
+    if(!web){clearAfter.start(7600);if(bar->isVisible())hideBar.start(provisional?7000:1300);}
 }
 void Float::setPaused(bool value){
     paused=value;
+    if(!value){latestSegment=0;segmentFinal=false;}
     pauseButton->setIcon(icon(value?"play":"pause","#eff1ff"));
     bar->show();
     state(web?"正在跟随选区":"正在听取声音");
@@ -234,25 +257,54 @@ void Float::arrange(){
     }
 }
 void Float::resizeEvent(QResizeEvent*){arrange();}
+namespace {
+QStringList captionLines(const QString& text,const QFont& font,int width){
+    QTextLayout layout(QString(text).replace('\n',QChar::LineSeparator),font);
+    QTextOption option;
+    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    layout.setTextOption(option);
+    QStringList lines;
+    layout.beginLayout();
+    for(auto line=layout.createLine();line.isValid();line=layout.createLine()){
+        line.setLineWidth(width);
+        lines<<text.mid(line.textStart(),line.textLength()).trimmed();
+    }
+    layout.endLayout();
+    return lines;
+}
+void limitCaption(QStringList& lines,int limit,const QFontMetrics& metrics,int width){
+    if(lines.size()<=limit)return;
+    lines.resize(limit);
+    lines.last()=metrics.elidedText(lines.last(),Qt::ElideRight,width-metrics.horizontalAdvance("…"))+"…";
+}
+}
 void Float::refresh(){
     dual->setText(style.dual?"双语":"中文");
     if(web){
-        int pos=browser->verticalScrollBar()->value();
+        int pos=resetScroll?0:browser->verticalScrollBar()->value();
+        resetScroll=false;
         browser->setHtml(documentHtml(pairs,style.dual,style.px,true));
         browser->verticalScrollBar()->setValue(pos);
         return;
     }
     auto font=this->font();
     font.setPixelSize(style.px); font.setBold(true);
-    auto box=[&](QString s){
-        return QFontMetrics(font).boundingRect(QRect(0,0,width()-64,1800),
-            Qt::TextWordWrap|Qt::AlignCenter,s).size();
-    };
-    QSize zh=hasText?box(pairs.front().zh):QSize(0,0);
+    const int column=std::max(1,width()-64);
+    QFontMetrics zhFont(font);
+    zhLines=hasText?captionLines((provisional?QString("〔暂译〕"):QString())+pairs.front().zh,font,column):QStringList{};
     font.setPixelSize(std::max(12,int(style.px*.63)));font.setBold(false);
-    QSize en=hasText && style.dual?box(pairs.front().en):QSize(0,0);
-    int w=std::min(width(),std::max(zh.width(),en.width())+54);
-    int h=zh.height()+en.height()+28+(en.height()?6:0);
+    QFontMetrics enFont(font);
+    enLines=hasText && style.dual?captionLines(pairs.front().en,font,column):QStringList{};
+    const int available=std::max(zhFont.height()+enFont.height(),screen()->availableGeometry().height()-84);
+    const int zhHeight=zhFont.height(),enHeight=enFont.height();
+    const int enReserve=std::min(int(enLines.size())*enHeight,available/3);
+    limitCaption(zhLines,std::max(1,(available-enReserve)/zhHeight),zhFont,column);
+    limitCaption(enLines,std::max(1,(available-int(zhLines.size())*zhHeight)/enHeight),enFont,column);
+    int widest=0;
+    for(const auto& line:zhLines)widest=std::max(widest,zhFont.horizontalAdvance(line));
+    for(const auto& line:enLines)widest=std::max(widest,enFont.horizontalAdvance(line));
+    int w=std::min(width(),widest+54);
+    int h=int(zhLines.size())*zhHeight+int(enLines.size())*enHeight+28+(enLines.empty()?0:6);
     int target=hasText?h+43:42;
     if(height()!=target) {
         auto bottom=geometry().bottom();
@@ -260,8 +312,6 @@ void Float::refresh(){
         if(isVisible()) boundedMove(this,{x(),bottom-target+1});
     }
     back=QRect((width()-w)/2,43,w,h);
-    zhBox=QRect(0,55,width(),zh.height()+3);
-    enBox=QRect(0,zhBox.bottom()+5,width(),en.height()+3);
     update();
 }
 void Float::paintEvent(QPaintEvent*){
@@ -279,12 +329,20 @@ void Float::paintEvent(QPaintEvent*){
     p.drawRoundedRect(back,14,14);
     auto font=this->font();
     font.setPixelSize(style.px);font.setBold(true);
-    p.setPen(QColor("#f7f8ff"));p.setFont(font);
-    p.drawText(zhBox.adjusted(32,0,-32,0),Qt::TextWordWrap|Qt::AlignCenter,pairs.front().zh);
+    p.setPen(QColor(provisional?"#c4cee8":"#f7f8ff"));p.setFont(font);
+    int top=55;
+    auto drawLines=[&](const QStringList& lines){
+        int row=p.fontMetrics().height();
+        for(const auto& line:lines){
+            p.drawText(QRect(32,top,width()-64,row),Qt::TextSingleLine|Qt::AlignCenter,line);
+            top+=row;
+        }
+    };
+    drawLines(zhLines);
     if(style.dual){
         font.setPixelSize(std::max(12,int(style.px*.63)));font.setBold(false);
         p.setPen(QColor("#dee4f6"));p.setFont(font);
-        p.drawText(enBox.adjusted(32,0,-32,0),Qt::TextWordWrap|Qt::AlignCenter,pairs.front().en);
+        top+=6;drawLines(enLines);
     }
 }
 void Float::mousePressEvent(QMouseEvent* e){if(e->button()==Qt::LeftButton) windowHandle()->startSystemMove();}

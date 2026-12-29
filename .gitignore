@@ -16,6 +16,7 @@ __pycache__/
 *.pyd
 *.log
 *.wav
+!tests/regression/voices/voice*.wav
 *.zip
 *.part
 settings.json
@@ -23,3 +24,5 @@ Thumbs.db
 /.deps/
 /.vs/
 /out/
+
+/tests/regression/run-results/

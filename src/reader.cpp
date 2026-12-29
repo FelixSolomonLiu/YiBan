@@ -38,11 +38,13 @@ QString Reader::read(const QImage& original) try {
     auto result=state->engine.RecognizeAsync(bitmap).get();
     bitmap.Close();
     QStringList groups;
-    static const QRegularExpression english("[A-Za-z]{2}"), end("[.!?:][”\")\\]]?$");
+    static const QRegularExpression end("[.!?:][”\")\\]]?$");
     float px=0,py=0,ph=1,pw=0;
     for(auto line:result.Lines()){
         auto s=QString::fromWCharArray(line.Text().c_str()).simplified();
-        if(!s.contains(english) || !line.Words().Size()) continue;
+        if(s.isEmpty() || !line.Words().Size()) continue;
+        static const QRegularExpression meaningful("[A-Za-z0-9\\x{3400}-\\x{9fff}]");
+        if(!s.contains(meaningful)) continue;
         float x=1e5f,y=1e5f,h=1,right=0;
         for(auto word:line.Words()){
             auto b=word.BoundingRect();
@@ -50,7 +52,8 @@ QString Reader::read(const QImage& original) try {
             h=std::max(h,b.Height); right=std::max(right,b.X+b.Width);
         }
         float gap=y-py;
-        if(!groups.empty() && gap>.45*ph && gap<2.15*std::max(ph,h) && h>.74*ph && h<1.36*ph
+        if(!groups.empty() && s.front().isLetter() && s.size()>1 &&
+           gap>.45*ph && gap<2.15*std::max(ph,h) && h>.74*ph && h<1.36*ph
            && std::abs(x-px)<std::max(ph*3,pw*.19f) && (pw>11*ph || s.front().isLower())
            && !(s.front().isUpper() && (pw<17*ph || gap>1.86*ph || h<ph*.87))
            && !groups.back().contains(end)) {

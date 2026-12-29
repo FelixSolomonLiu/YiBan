@@ -9,10 +9,27 @@ $bundle="$out\YiBan"
 . "$PSScriptRoot\dev.ps1"
 if(!$SkipPrepare){ & "$PSScriptRoot\prepare.ps1" }
 if(!(Test-Path "$deps\spbuild\src\sentencepiece.lib")){throw 'Missing native libraries. Run without -SkipPrepare.'}
-cmake -S $root -B $out -G Ninja -DCMAKE_BUILD_TYPE=Release "-DDEPS=$deps"
-if($LASTEXITCODE){throw 'CMake configuration failed'}
-cmake --build $out -j 2
-if($LASTEXITCODE){throw 'YiBan compilation failed'}
+$configureArgs=@()
+$buildArgs=@()
+if($Installer){
+    # Release packaging must also work with an older compiler/dependency cache.
+    $configureArgs+='--fresh'
+    $buildArgs+='--clean-first'
+}
+$originalOutput=[Console]::OutputEncoding
+$originalInput=[Console]::InputEncoding
+try{
+    # Ninja must see the same localized /showIncludes prefix CMake detected.
+    [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+    [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
+    cmake @configureArgs -S $root -B $out -G Ninja -DCMAKE_BUILD_TYPE=Release "-DDEPS=$deps"
+    if($LASTEXITCODE){throw 'CMake configuration failed'}
+    cmake --build $out @buildArgs -j 2
+    if($LASTEXITCODE){throw 'YiBan compilation failed'}
+}finally{
+    [Console]::OutputEncoding=$originalOutput
+    [Console]::InputEncoding=$originalInput
+}
 $crt=Join-Path $env:VCToolsRedistDir 'x64\Microsoft.VC143.CRT'
 $runtime=@()
 foreach($file in @('msvcp140*.dll','vcruntime140*.dll','concrt140.dll')){

@@ -35,12 +35,18 @@ struct Style {
     bool dual=true;
     int px=26;
     int opacity=82;
+    bool finalOnly=false;
 };
 struct Controls {
     Action pause, stop, select, history, save;
 };
 class Float:public QWidget {
-    bool web,paused=false,hasText=false;
+    bool web,paused=false,hasText=false,provisional=false;
+    bool protectedCapture=false;
+    quint64 latestSegment=0;
+    bool segmentFinal=false;
+    bool resetScroll=false;
+
     Style& style;
     Controls controls;
     Pairs pairs;
@@ -50,16 +56,18 @@ class Float:public QWidget {
     QTextBrowser* browser=nullptr;
     QTimer hideBar,clearAfter;
     QString hint;
-    QRect back,zhBox,enBox;
+    QRect back;
+    QStringList zhLines,enLines;
     void arrange();
     void refresh();
     void fontDelta(int delta);
 public:
+    bool excluded() const {return protectedCapture;}
     Float(bool reader,Style& settings,Controls callbacks);
     void place(QRect area);
     void state(QString msg);
     void level(float peak);
-    void content(Pairs lines,bool done);
+    void content(Pairs lines,bool done,bool newPage=false,quint64 segment=0);
     void setPaused(bool value);
     void paintEvent(QPaintEvent*) override;
     void resizeEvent(QResizeEvent*) override;
