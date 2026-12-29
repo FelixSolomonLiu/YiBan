@@ -5,6 +5,15 @@
   let activeVideoId = "";
   let cues = []; // [{start, end, en, zh}]
   const zhCache = new Map();
+  const MAX_CACHE = 600;
+  function cacheSet(k, v) {
+    if (!k || !v) return;
+    if (zhCache.size >= MAX_CACHE) {
+      const oldest = zhCache.keys().next().value;
+      if (oldest !== undefined) zhCache.delete(oldest);
+    }
+    zhCache.set(k, v);
+  }
   let translating = false;
   let tickTimer = null;
   let trackLoadingFor = "";
@@ -54,7 +63,9 @@
   }
   async function extractYouTubeTracks() {
     try {
-      const html = await fetch(location.href, { credentials: "same-origin" }).then((r) => r.text());
+      const resp = await fetch(location.href, { credentials: "same-origin" });
+      if (!resp.ok) return null;
+      const html = await resp.text();
       const marker = '"captionTracks":';
       const idx = html.indexOf(marker);
       if (idx < 0) return null;
@@ -77,8 +88,11 @@
       const tracks = JSON.parse(html.slice(start, end));
       const picked = pickEnglishTrack(tracks);
       if (!picked || !picked.baseUrl) return null;
-      const sep = picked.baseUrl.includes("?") ? "&" : "?";
-      const data = await fetch(`${picked.baseUrl}${sep}fmt=json3`, { credentials: "same-origin" }).then((r) => r.json());
+      const baseUrl = String(picked.baseUrl).replace(/\\u0026/g, "&").replace(/&amp;/g, "&");
+      const sep = baseUrl.includes("?") ? "&" : "?";
+      const dataResp = await fetch(`${baseUrl}${sep}fmt=json3`, { credentials: "same-origin" });
+      if (!dataResp.ok) return null;
+      const data = await dataResp.json();
       const parsed = [];
       for (const ev of data.events || []) {
         if (!ev.segs) continue;
@@ -86,6 +100,11 @@
         if (!text || text === "[Music]" || text === "(Music)" || text === "[Applause]") continue;
         const startSec = (ev.tStartMs || 0) / 1000;
         const durSec = Math.max(0.6, (ev.dDurationMs || 2500) / 1000);
+        // Deduplicate rolling ASR events with identical consecutive text.
+        if (parsed.length && parsed[parsed.length - 1].en === text && startSec - parsed[parsed.length - 1].start < 1.2) {
+          parsed[parsed.length - 1].end = Math.max(parsed[parsed.length - 1].end, startSec + durSec);
+          continue;
+        }
         parsed.push({ start: startSec, end: startSec + durSec, en: text, zh: zhCache.get(text) || "" });
       }
       // Clamp overlapping auto-caption end times so transitions stay crisp.
@@ -101,8 +120,9 @@
     if (translating || !cues.length) return;
     const batch = [];
     const indices = [];
-    for (let i = 0; i < cues.length && batch.length < 36; i++) {
-      if (!cues[i].zh && cues[i].end >= sec - 1 && cues[i].start <= sec + 180) {
+    // Keep batches small (8 lines) so local Qwen2.5-3B returns quickly without hitting timeout.
+    for (let i = 0; i < cues.length && batch.length < 8; i++) {
+      if (!cues[i].zh && cues[i].end >= sec - 1 && cues[i].start <= sec + 45) {
         if (zhCache.has(cues[i].en)) {
           cues[i].zh = zhCache.get(cues[i].en);
         } else {
@@ -119,7 +139,7 @@
         res.zh.forEach((z, k) => {
           const text = String(z || "").trim();
           if (text) {
-            zhCache.set(batch[k], text);
+            cacheSet(batch[k], text);
             if (cues[indices[k]]) cues[indices[k]].zh = text;
           }
         });
@@ -149,7 +169,7 @@
     for (const sel of selectors) {
       const nodes = document.querySelectorAll(sel);
       if (nodes.length) {
-        const txt = Array.from(nodes).map((n) => n.textContent || "").join(" ").replace(/\s+/g, " ").trim();
+        const txt = Array.from(nodes).map((n) => (n.textContent || "").trim()).filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
         if (txt) return txt;
       }
     }
@@ -222,7 +242,7 @@
         const res = await send({ type: "translate-batch", lines: [domEn] });
         if (res && res.ok && Array.isArray(res.zh) && res.zh[0]) {
           domZh = String(res.zh[0]).trim();
-          zhCache.set(domEn, domZh);
+          cacheSet(domEn, domZh);
         }
       } finally {
         translating = false;

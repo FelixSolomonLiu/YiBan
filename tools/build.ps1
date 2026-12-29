@@ -1,4 +1,4 @@
-#Requires -Version 7.2
+﻿#Requires -Version 7.2
 param([switch]$SkipPrepare,[switch]$Installer,[switch]$DesktopTest)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
@@ -36,7 +36,7 @@ foreach($file in @('msvcp140*.dll','vcruntime140*.dll','concrt140.dll')){
     $runtime+=Get-ChildItem "$crt\$file" -File
 }
 $runtime+=Get-ChildItem "$deps\bin\*.dll" -File
-foreach($name in @('Core','Gui','Widgets','Svg')){
+foreach($name in @('Core','Gui','Widgets','Svg','Network')){
     $runtime+=Get-Item "$deps\Qt\bin\Qt6$name.dll"
 }
 function Copy-Runtime([string]$Target){
@@ -48,6 +48,16 @@ function Copy-Runtime([string]$Target){
     }
     foreach($folder in @("$root\assets","$deps\models","$root\licenses")){
         Copy-Item -LiteralPath $folder -Destination $Target -Recurse -Force
+    }
+    if(Test-Path "$root\extension"){
+        $extDst="$Target\浏览器插件"
+        [void][IO.Directory]::CreateDirectory($extDst)
+        Copy-Item "$root\extension\*" $extDst -Recurse -Force
+    }
+    foreach($opt in @('cuda','llm')){
+        if(Test-Path "$deps\$opt"){
+            Copy-Item -LiteralPath "$deps\$opt" -Destination $Target -Recurse -Force
+        }
     }
     Copy-Item "$deps\licenses\*.txt" "$Target\licenses" -Force
     Copy-Item "$root\LICENSE" "$Target\LICENSE.txt" -Force

@@ -1,14 +1,14 @@
 ﻿; Build with Inno Setup 6 (Unicode). No elevated privileges are required.
-#define Version "2.5.0"
+#define Version "2.5.1"
 [Setup]
 AppId=FelixSolomonLiu.YiBan.Native
-AppName=译伴 2.5.0
+AppName=译伴 2.5.1
 AppVersion={#Version}
 AppPublisher=FelixSolomonLiu
 AppPublisherURL=https://github.com/FelixSolomonLiu/YiBan
 AppSupportURL=https://github.com/FelixSolomonLiu/YiBan/issues
 DefaultDirName={localappdata}\Programs\YiBan2
-DefaultGroupName=译伴 2.3
+DefaultGroupName=译伴 2.5
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

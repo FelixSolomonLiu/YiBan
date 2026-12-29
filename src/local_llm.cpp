@@ -1,5 +1,6 @@
 #include "local_llm.h"
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QTcpSocket>
@@ -7,44 +8,74 @@
 namespace yiban {
 LocalLlmServer::~LocalLlmServer(){ stop(); }
 
-QString LocalLlmServer::findExecutable(){
-    const QString base=QCoreApplication::applicationDirPath();
-    for(const QString& rel:{QString("llm/llama-server.exe"),QString("../llm/llama-server.exe"),QString("../../.deps/llm/llama-server.exe")}){
-        QFileInfo fi(QDir(base).filePath(rel));
-        if(fi.isFile()) return QDir::toNativeSeparators(fi.absoluteFilePath());
-    }
-    return {};
-}
-QString LocalLlmServer::findModel(){
+std::pair<QString,QString> LocalLlmServer::locatePair(){
     const QString base=QCoreApplication::applicationDirPath();
     for(const QString& rel:{QString("llm"),QString("../llm"),QString("../../.deps/llm")}){
         QDir d(QDir(base).filePath(rel));
         if(!d.exists()) continue;
-        // Prefer Qwen2.5-3B Q4_K_M if multiple GGUFs exist; fall back to first .gguf found.
-        auto files=d.entryInfoList({"*.gguf"},QDir::Files,QDir::Size|QDir::Reversed);
-        if(!files.isEmpty()) return QDir::toNativeSeparators(files.first().absoluteFilePath());
+        QFileInfo exe(d.filePath("llama-server.exe"));
+        auto models=d.entryInfoList({"*.gguf"},QDir::Files,QDir::Size|QDir::Reversed);
+        if(exe.isFile() && !models.isEmpty()){
+            return {QDir::toNativeSeparators(exe.absoluteFilePath()),
+                    QDir::toNativeSeparators(models.first().absoluteFilePath())};
+        }
     }
     return {};
 }
+QString LocalLlmServer::findExecutable(){ return locatePair().first; }
+QString LocalLlmServer::findModel(){ return locatePair().second; }
 bool LocalLlmServer::available(){
-    return !findExecutable().isEmpty() && !findModel().isEmpty();
+    auto pair=locatePair();
+    return !pair.first.isEmpty() && !pair.second.isEmpty();
+}
+void LocalLlmServer::cleanupIfExited() const {
+    if(process && WaitForSingleObject(process,0)!=WAIT_TIMEOUT){
+        const_cast<LocalLlmServer*>(this)->readyFlag.store(false,std::memory_order_relaxed);
+        CloseHandle(process);
+        const_cast<LocalLlmServer*>(this)->process=nullptr;
+    }
+}
+bool LocalLlmServer::isRunning() const {
+    std::lock_guard g(procLock);
+    cleanupIfExited();
+    return process!=nullptr;
+}
+void LocalLlmServer::markFailed(){
+    readyFlag.store(false,std::memory_order_relaxed);
+    backoffUntilMs.store(QDateTime::currentMSecsSinceEpoch()+5000,std::memory_order_relaxed);
+}
+bool LocalLlmServer::inBackoff() const {
+    return QDateTime::currentMSecsSinceEpoch()<backoffUntilMs.load(std::memory_order_relaxed);
 }
 bool LocalLlmServer::probeReady(){
-    if(!process) { readyFlag.store(false,std::memory_order_relaxed); return false; }
+    quint16 p=0;
+    {
+        std::lock_guard g(procLock);
+        cleanupIfExited();
+        if(!process || inBackoff()){
+            readyFlag.store(false,std::memory_order_relaxed);
+            return false;
+        }
+        p=activePort;
+    }
     QTcpSocket s;
-    s.connectToHost("127.0.0.1",activePort);
+    s.connectToHost("127.0.0.1",p);
     const bool ok=s.waitForConnected(120);
     s.disconnectFromHost();
     readyFlag.store(ok,std::memory_order_relaxed);
     return ok;
 }
 bool LocalLlmServer::start(quint16 p){
+    std::lock_guard g(procLock);
+    cleanupIfExited();
     if(process) return true;
-    const QString exe=findExecutable();
-    const QString model=findModel();
-    if(exe.isEmpty() || model.isEmpty()) return false;
+    auto pair=locatePair();
+    if(pair.first.isEmpty() || pair.second.isEmpty()) return false;
+    const QString exe=pair.first;
+    const QString model=pair.second;
     activePort=p;
     activeModel=QFileInfo(model).fileName();
+    backoffUntilMs.store(0,std::memory_order_relaxed);
 
     if(!job){
         job=CreateJobObjectW(nullptr,nullptr);
@@ -76,6 +107,7 @@ bool LocalLlmServer::start(quint16 p){
     return true;
 }
 void LocalLlmServer::stop(){
+    std::lock_guard g(procLock);
     readyFlag.store(false,std::memory_order_relaxed);
     if(process){
         TerminateProcess(process,0);

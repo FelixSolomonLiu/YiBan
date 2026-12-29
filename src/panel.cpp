@@ -65,16 +65,19 @@ Panel::Panel():
     styles[0].finalOnly=pacingSchema<3?false:prefs.value("video/finalOnly",false).toBool();
     styles[0].twoLine=pacingSchema<2?true:prefs.value("video/twoLine",true).toBool();
     const QString em=prefs.value("engine/mode","auto").toString();
-    engineMode=em=="audio"?EngineMode::AudioOnly:(em=="web"?EngineMode::WebOnly:EngineMode::Auto);
-    accelMode=prefs.value("engine/accel","auto").toString()=="cpu"?AccelMode::CpuOnly:AccelMode::Auto;
+    engineMode.store(em=="audio"?EngineMode::AudioOnly:(em=="web"?EngineMode::WebOnly:EngineMode::Auto),std::memory_order_relaxed);
+    accelMode.store(prefs.value("engine/accel","auto").toString()=="cpu"?AccelMode::CpuOnly:AccelMode::Auto,std::memory_order_relaxed);
     const QString tk=prefs.value("engine/translator",LocalLlmServer::available()?"local_llm":"argos").toString();
-    translatorKind=tk=="custom"?TranslatorKind::CustomApi:(tk=="argos"?TranslatorKind::LocalArgos:TranslatorKind::LocalLlm);
-    if(translatorKind==TranslatorKind::LocalLlm && !LocalLlmServer::available())
-        translatorKind=TranslatorKind::LocalArgos;
-    onlineCfg.enabled=prefs.value("online/enabled",false).toBool();
-    onlineCfg.baseUrl=prefs.value("online/baseUrl","https://api.deepseek.com/v1").toString();
-    onlineCfg.apiKey=prefs.value("online/apiKey","").toString();
-    onlineCfg.model=prefs.value("online/model","deepseek-chat").toString();
+    auto kind=tk=="custom"?TranslatorKind::CustomApi:(tk=="argos"?TranslatorKind::LocalArgos:TranslatorKind::LocalLlm);
+    if(kind==TranslatorKind::LocalLlm && !LocalLlmServer::available()) kind=TranslatorKind::LocalArgos;
+    translatorKind.store(kind,std::memory_order_relaxed);
+    {
+        std::lock_guard g(cfgLock);
+        onlineCfg.enabled=prefs.value("online/enabled",false).toBool();
+        onlineCfg.baseUrl=prefs.value("online/baseUrl","https://api.deepseek.com/v1").toString();
+        onlineCfg.apiKey=prefs.value("online/apiKey","").toString();
+        onlineCfg.model=prefs.value("online/model","deepseek-chat").toString();
+    }
     styles[0].clickThrough=false;
     if(prefs.contains("video/posX") && prefs.contains("video/posY")){
         styles[0].hasSavedPos=true;
@@ -120,7 +123,7 @@ Panel::Panel():
         if((live && display==screen) || !pads.empty()) stop();
     });
     tray.setIcon(windowIcon());
-    tray.setToolTip("译伴 2.5.0 · 纯本地双引擎同频翻译");
+    tray.setToolTip("译伴 2.5.1 · 纯本地双引擎同频翻译");
     menu.addAction("返回主窗口",this,[this]{activateSession();});
     menu.addAction("视频翻译    Ctrl + F8",this,[this]{videoKey();});
     menu.addAction("框选网页    Ctrl + F9",this,[this]{selectArea();});
@@ -166,7 +169,7 @@ void Panel::layoutPanel(){
     logo->setPixmap(QIcon("assets/logo.png").pixmap(QSize(40,40),devicePixelRatioF()));
     label(this,{72,11,58,46},"译伴",23,ink,true);
     label(this,{127,13,140,43},"实时翻译",13,muted);
-    label(this,{199,21,54,28},"2.5.0",12,purple,true);
+    label(this,{199,21,54,28},"2.5.1",12,purple,true);
     button(this,{417,17,34,34},"","history","本次记录",[this]{showHistory();});
     button(this,{456,17,34,34},"","help","快速上手",[]{
         QDesktopServices::openUrl(QUrl::fromLocalFile(QDir::current().absoluteFilePath("快速上手.html")));
@@ -286,12 +289,8 @@ void Panel::options(int i){
         previewWave->setToolTip("点击停止试听");
         previewWave->setActive(false);
         previewWave->setVisible(false);
-        const auto threads=std::max(1u,std::thread::hardware_concurrency());
-        const bool gpuOk=Engine::cudaReady();
-        const QString devHint=(gpuOk && accelMode==AccelMode::Auto)
-            ?(translatorKind==TranslatorKind::LocalLlm?QString("GPU · 本地 Qwen2.5 3B"):QString("GPU 就绪 · 双引擎可选"))
-            :QString("本机 %1 线程 · 双引擎可选").arg(threads);
-        label(panel,{195,306,213,32},devHint,11,"#0f766e",false,Qt::AlignRight|Qt::AlignVCenter);
+        devHintLabel=label(panel,{195,306,213,32},"",11,"#0f766e",false,Qt::AlignRight|Qt::AlignVCenter);
+        refreshDevHint();
         speed=combo(panel,{418,306,125,32});
         speed->addItems({"快速响应","精细识别"});
         // Recommend small.en by default on 8+ logical-thread CPUs (RTF ~0.29 with drafts, ~0.10 with 定).
@@ -338,6 +337,9 @@ void Panel::options(int i){
 void Panel::switchTo(Mode page){
     if(live)stop(false);
     if(previewAudioOn) stopAudioPreview();
+    webCueActive.store(false,std::memory_order_relaxed);
+    webCueAtMs.store(0,std::memory_order_relaxed);
+    lastWebCueEn.clear();
     typing.stop();
     jobs.cancel();
     const float prevTab=float(mode);
@@ -431,7 +433,7 @@ void Panel::resizeEvent(QResizeEvent*){
         b->move(b->property("headerX").toInt()+dx,17);
     }
     for(auto l:findChildren<QLabel*>(QString(),Qt::FindDirectChildrenOnly)){
-        if(l->text()=="2.5.0")l->setVisible(width()>=465);
+        if(l->text()=="2.5.1")l->setVisible(width()>=465);
         if(l->text()=="实时翻译")l->setVisible(width()>=425);
     }
     bodyScroll->setGeometry(25,125,width()-50,std::max(30,403+delta));
@@ -504,13 +506,17 @@ void Panel::save(){
     prefs.setValue("window/width",width());
     prefs.setValue("window/height",height());
     prefs.setValue("window/excludeCapture",mainExcludeCapture);
-    prefs.setValue("engine/mode",engineMode==EngineMode::AudioOnly?"audio":(engineMode==EngineMode::WebOnly?"web":"auto"));
-    prefs.setValue("engine/accel",accelMode==AccelMode::CpuOnly?"cpu":"auto");
-    prefs.setValue("engine/translator",translatorKind==TranslatorKind::CustomApi?"custom":(translatorKind==TranslatorKind::LocalArgos?"argos":"local_llm"));
-    prefs.setValue("online/enabled",onlineCfg.enabled);
-    prefs.setValue("online/baseUrl",onlineCfg.baseUrl);
-    prefs.setValue("online/apiKey",onlineCfg.apiKey);
-    prefs.setValue("online/model",onlineCfg.model);
+    prefs.setValue("engine/mode",engineMode.load()==EngineMode::AudioOnly?"audio":(engineMode.load()==EngineMode::WebOnly?"web":"auto"));
+    prefs.setValue("engine/accel",accelMode.load()==AccelMode::CpuOnly?"cpu":"auto");
+    const auto tk=translatorKind.load();
+    prefs.setValue("engine/translator",tk==TranslatorKind::CustomApi?"custom":(tk==TranslatorKind::LocalArgos?"argos":"local_llm"));
+    {
+        std::lock_guard g(cfgLock);
+        prefs.setValue("online/enabled",onlineCfg.enabled);
+        prefs.setValue("online/baseUrl",onlineCfg.baseUrl);
+        prefs.setValue("online/apiKey",onlineCfg.apiKey);
+        prefs.setValue("online/model",onlineCfg.model);
+    }
     skipDrafts.store(styles[0].finalOnly,std::memory_order_relaxed);
     prefs.setValue("output",device->currentData().toString());
     prefs.setValue("precise",speed->currentIndex()==1);

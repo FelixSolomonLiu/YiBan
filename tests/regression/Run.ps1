@@ -1,4 +1,4 @@
-#Requires -Version 7.2
+﻿#Requires -Version 7.2
 param(
     [Parameter(Mandatory)][string]$Repo,
     [string]$OutDir=(Join-Path $PSScriptRoot 'run-results'),
@@ -20,9 +20,9 @@ if(Get-Process -Name '译伴','YiBan' -ErrorAction SilentlyContinue){throw 'Plea
 [void][IO.Directory]::CreateDirectory($bin)
 if(!$ReuseBuild){
     . "$repoPath\tools\dev.ps1"
-    $includes=@("$repoPath\.deps\CTranslate2-4.9.0\include","$repoPath\.deps\sentencepiece-0.2.1\src","$repoPath\src","$qt\include","$qt\include\QtCore","$qt\include\QtGui","$qt\include\QtWidgets")
+    $includes=@("$repoPath\.deps\CTranslate2-4.9.0\include","$repoPath\.deps\sentencepiece-0.2.1\src","$repoPath\src","$qt\include","$qt\include\QtCore","$qt\include\QtGui","$qt\include\QtWidgets","$qt\include\QtNetwork")
     $includes=@($includes | ForEach-Object {"/I$_"})
-    $libs=@("$build\translation.lib","$build\CMakeFiles\YiBan.dir\src\session.cpp.obj","$qt\lib\Qt6Widgets.lib","$qt\lib\Qt6Core.lib","$qt\lib\Qt6Gui.lib","$qt\lib\Qt6Svg.lib","$repoPath\.deps\lib\ctranslate2.lib","$repoPath\.deps\lib\onnxruntime.lib","$repoPath\.deps\spbuild\src\sentencepiece.lib")
+    $libs=@("$build\translation.lib","$build\CMakeFiles\YiBan.dir\src\session.cpp.obj","$qt\lib\Qt6Widgets.lib","$qt\lib\Qt6Core.lib","$qt\lib\Qt6Gui.lib","$qt\lib\Qt6Svg.lib","$qt\lib\Qt6Network.lib","$repoPath\.deps\lib\ctranslate2.lib","$repoPath\.deps\lib\onnxruntime.lib","$repoPath\.deps\spbuild\src\sentencepiece.lib")
     Push-Location $bin
     try{
         cl.exe /nologo /O2 /bigobj /utf-8 /EHsc /MD /std:c++20 /Zc:__cplusplus /permissive- /DUNICODE /D_UNICODE /DQT_NO_KEYWORDS /DQT_NO_DEBUG /D_WIN32_WINNT=0x0A00 /DNOMINMAX /DWIN32_LEAN_AND_MEAN @includes "$PSScriptRoot\audit.cpp" /Fe:YiBanAudit.exe /link @libs psapi.lib windowsapp.lib ole32.lib propsys.lib uuid.lib ksuser.lib user32.lib gdi32.lib shell32.lib

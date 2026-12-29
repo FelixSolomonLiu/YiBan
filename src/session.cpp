@@ -26,6 +26,7 @@
 #include <QMessageBox>
 #include <QElapsedTimer>
 #include <QTextCursor>
+#include <QDateTime>
 #include <windows.h>
 
 namespace yiban {
@@ -128,15 +129,40 @@ void Panel::importTextFile(QString path){
     source->setPlainText(text);
     hint->setText("已导入 "+QFileInfo(path).fileName());
 }
+void Panel::refreshDevHint(){
+    if(!devHintLabel) return;
+    const auto threads=std::max(1u,std::thread::hardware_concurrency());
+    const bool gpuOk=Engine::cudaReady();
+    const auto accel=accelMode.load(std::memory_order_relaxed);
+    const auto tk=translatorKind.load(std::memory_order_relaxed);
+    QString txt;
+    if(gpuOk && accel==AccelMode::Auto){
+        if(tk==TranslatorKind::LocalLlm){
+            const QString m=QFileInfo(LocalLlmServer::findModel()).baseName();
+            txt=m.isEmpty()?QString("GPU 就绪 · 本地大模型"):QString("GPU · %1").arg(m.left(20));
+        }else if(tk==TranslatorKind::CustomApi){
+            txt="GPU 听写 · 自定义 API";
+        }else{
+            txt="GPU 听写 · 轻量离线";
+        }
+    }else{
+        txt=tk==TranslatorKind::LocalLlm
+            ?QString("CPU %1 线程 · 本地大模型").arg(threads)
+            :QString("本机 %1 线程 · 双引擎可选").arg(threads);
+    }
+    devHintLabel->setText(txt);
+}
 void Panel::syncLocalLlm(){
-    if(translatorKind==TranslatorKind::LocalLlm && LocalLlmServer::available()){
+    if(translatorKind.load(std::memory_order_relaxed)==TranslatorKind::LocalLlm && LocalLlmServer::available()){
         localLlm.start(18433);
     }else{
         localLlm.stop();
     }
+    refreshDevHint();
 }
 OnlineConfig Panel::activeTranslatorConfig() const {
-    if(translatorKind==TranslatorKind::LocalLlm && localLlm.isRunning()){
+    const auto tk=translatorKind.load(std::memory_order_relaxed);
+    if(tk==TranslatorKind::LocalLlm && localLlm.isRunning()){
         OnlineConfig c;
         c.enabled=true;
         c.baseUrl=localLlm.endpointUrl();
@@ -144,19 +170,21 @@ OnlineConfig Panel::activeTranslatorConfig() const {
         c.model=localLlm.modelName();
         return c;
     }
-    if(translatorKind==TranslatorKind::CustomApi && onlineCfg.enabled) return onlineCfg;
+    std::lock_guard g(cfgLock);
+    if(tk==TranslatorKind::CustomApi && onlineCfg.enabled) return onlineCfg;
     return {};
 }
 void Panel::setupBridge(){
     bridge.setHandlers(
         [this](const WebCue& cue){
-            if(closing || engineMode==EngineMode::AudioOnly) return;
-            webCueActive=true;
-            webCueClock.restart();
+            if(closing || engineMode.load(std::memory_order_relaxed)==EngineMode::AudioOnly) return;
+            webCueActive.store(true,std::memory_order_relaxed);
+            webCueAtMs.store(QDateTime::currentMSecsSinceEpoch(),std::memory_order_relaxed);
             if(mode==Video){
-                if(!live && engineMode!=EngineMode::AudioOnly){
+                if(!live){
                     live=true;paused=false;
                     if(!sessionClock.isValid()) sessionClock.start();
+                    hide();
                     if(!floating){
                         floating=new Float(false,styles[Video],{
                             [this]{pause();},[this]{stop();},[this]{selectArea();},[this]{showHistory();},[this]{save();updateControls();},
@@ -176,29 +204,53 @@ void Panel::setupBridge(){
             }
         },
         [this]{
-            webCueActive=false;
+            webCueActive.store(false,std::memory_order_relaxed);
+            webCueAtMs.store(0,std::memory_order_relaxed);
             lastWebCueEn.clear();
         },
         [this](QStringList lines,std::function<void(QStringList)> reply){
+            // RAII guard ensures HTTP callers NEVER hang 15s if jobs.cancel() drops this queued task.
+            struct ReplyGuard {
+                Panel* owner=nullptr;
+                std::function<void(QStringList)> fn;
+                bool sent=false;
+                ~ReplyGuard(){
+                    if(!sent && owner && fn){
+                        auto f=std::move(fn);
+                        QMetaObject::invokeMethod(owner,[f=std::move(f)]{f({});},Qt::QueuedConnection);
+                    }
+                }
+            };
+            auto guard=std::make_shared<ReplyGuard>();
+            guard->owner=this;
+            guard->fn=std::move(reply);
             const int token=jobs.current();
             auto tcfg=activeTranslatorConfig();
-            jobs.push(token,Jobs::Control,[lines=std::move(lines),reply=std::move(reply),tcfg,this](Jobs::Context& ctx){
+            const bool isLocalLlm=(translatorKind.load(std::memory_order_relaxed)==TranslatorKind::LocalLlm);
+            jobs.push(token,Jobs::Control,[lines=std::move(lines),guard,tcfg,isLocalLlm,this](Jobs::Context& ctx){
                 QStringList out;out.reserve(int(lines.size()));
-                if(tcfg.enabled){
-                    for(const auto& line:lines){
-                        QString zh=translateOnline(tcfg,line,true,2500);
-                        if(zh.isEmpty()) zh=ctx.engine.sentence(line,false,true);
-                        out<<zh;
+                bool useLlm=tcfg.enabled;
+                if(useLlm && isLocalLlm && !localLlm.probeReady()) useLlm=false;
+                for(const auto& line:lines){
+                    QString zh;
+                    if(useLlm){
+                        zh=translateOnline(tcfg,line,true,2500);
+                        if(zh.isEmpty() && isLocalLlm){
+                            localLlm.markFailed();
+                            useLlm=false;
+                        }
                     }
-                }else{
-                    auto pairs=ctx.engine.translate(lines,false,true);
-                    for(const auto& p:pairs) out<<p.zh;
+                    if(zh.isEmpty()) zh=ctx.engine.sentence(line,false,true);
+                    out<<zh;
                 }
-                QMetaObject::invokeMethod(this,[reply=std::move(reply),out=std::move(out)]{reply(out);},Qt::QueuedConnection);
+                guard->sent=true;
+                auto f=std::move(guard->fn);
+                QMetaObject::invokeMethod(this,[f=std::move(f),out=std::move(out)]{f(out);},Qt::QueuedConnection);
             });
         },
         [this]()->QString{
-            return engineMode==EngineMode::AudioOnly?"audio":(engineMode==EngineMode::WebOnly?"web":"auto");
+            const auto em=engineMode.load(std::memory_order_relaxed);
+            return em==EngineMode::AudioOnly?"audio":(em==EngineMode::WebOnly?"web":"auto");
         }
     );
     bridge.start(18432);
@@ -216,32 +268,44 @@ void Panel::openSettings(){
     modeBox->addItem("自动切换（有字幕网页 0 延迟直读，无字幕自动切音频）","auto");
     modeBox->addItem("仅音频流式（只听声音翻译，不使用插件）","audio");
     modeBox->addItem("仅网页字幕（需装插件，不打开音频采集）","web");
-    modeBox->setCurrentIndex(engineMode==EngineMode::AudioOnly?1:(engineMode==EngineMode::WebOnly?2:0));
+    const auto curEm=engineMode.load(std::memory_order_relaxed);
+    modeBox->setCurrentIndex(curEm==EngineMode::AudioOnly?1:(curEm==EngineMode::WebOnly?2:0));
     form->addRow("字幕来源",modeBox);
 
     auto* accelBox=new QComboBox;
     accelBox->addItem("自动（优先 NVIDIA GPU，不可用自动回退 CPU）","auto");
     accelBox->addItem("仅 CPU（兼容模式）","cpu");
-    accelBox->setCurrentIndex(accelMode==AccelMode::CpuOnly?1:0);
+    accelBox->setCurrentIndex(accelMode.load(std::memory_order_relaxed)==AccelMode::CpuOnly?1:0);
     form->addRow("硬件加速",accelBox);
 
     const bool hasCuda=Engine::cudaReady();
-    auto* gpuInfo=new QLabel(hasCuda?"✅ 已检测到 NVIDIA GPU 且 CUDA cuBLAS 就绪":"ℹ️ 未检测到 CUDA 运行库，当前使用 CPU（INT8）");
+    const bool llmReady=localLlm.probeReady();
+    QString statusMsg=hasCuda?"✅ 已检测到 NVIDIA GPU 且 CUDA cuBLAS 就绪":"ℹ️ 未检测到 CUDA 运行库，当前使用 CPU（INT8）";
+    if(LocalLlmServer::available()){
+        statusMsg+=llmReady?" · 本地大模型已就绪":(localLlm.isRunning()?" · 本地大模型加载中":" · 本地大模型未启动");
+    }
+    auto* gpuInfo=new QLabel(statusMsg);
+    gpuInfo->setWordWrap(true);
     gpuInfo->setStyleSheet(QString("font-size:12px;color:%1;").arg(hasCuda?"#0f766e":"#64748b"));
-    form->addRow("加速状态",gpuInfo);
+    form->addRow("运行状态",gpuInfo);
 
     auto* transBox=new QComboBox;
     const bool llmAvail=LocalLlmServer::available();
     transBox->addItem(llmAvail?"本地大模型 Qwen2.5（地道口语，100% 离线，推荐）":"本地大模型（未检测到 llm 目录）","local_llm");
     transBox->addItem("本地轻量 Argos（低内存，100% 离线）","argos");
     transBox->addItem("自定义 OpenAI 兼容 API（可选）","custom");
-    transBox->setCurrentIndex(translatorKind==TranslatorKind::CustomApi?2:(translatorKind==TranslatorKind::LocalArgos?1:0));
-    auto* urlEdit=new QLineEdit(onlineCfg.baseUrl);
+    transBox->setToolTip("视频与网页同频字幕可使用本地大模型；长文档文本页与框选 OCR 保持轻量 Argos 以保证秒出。");
+    const auto curTk=translatorKind.load(std::memory_order_relaxed);
+    transBox->setCurrentIndex(curTk==TranslatorKind::CustomApi?2:(curTk==TranslatorKind::LocalArgos?1:0));
+    OnlineConfig snapCfg;
+    {std::lock_guard g(cfgLock);snapCfg=onlineCfg;}
+    auto* urlEdit=new QLineEdit(snapCfg.baseUrl);
     urlEdit->setPlaceholderText("https://api.deepseek.com/v1");
-    auto* keyEdit=new QLineEdit(onlineCfg.apiKey);
+    auto* keyEdit=new QLineEdit(snapCfg.apiKey);
     keyEdit->setEchoMode(QLineEdit::Password);
+    keyEdit->setToolTip("仅自定义 API 时使用，明文保存在本地 preferences.ini");
     keyEdit->setPlaceholderText("仅自定义 API 需要填写");
-    auto* modelEdit=new QLineEdit(onlineCfg.model);
+    auto* modelEdit=new QLineEdit(snapCfg.model);
     modelEdit->setPlaceholderText("deepseek-chat");
     form->addRow("译文引擎",transBox);
     form->addRow("API 地址",urlEdit);
@@ -257,7 +321,7 @@ void Panel::openSettings(){
     connect(transBox,&QComboBox::currentIndexChanged,&dlg,syncOnlineFields);
 
     const QString extStatus=bridge.listening()
-        ?QString("本地服务已监听 127.0.0.1:%1%2").arg(bridge.port()).arg(webCueActive?" · 已收到网页字幕":" · 等待插件连接")
+        ?QString("本地服务已监听 127.0.0.1:%1%2").arg(bridge.port()).arg(webCueActive.load(std::memory_order_relaxed)?" · 已收到网页字幕":" · 等待插件连接")
         :QString("本地服务端口 18432 未启动（可能被占用）");
     auto* extBox=new QLabel("浏览器 0 延迟插件："+extStatus+"\n安装：Chrome/Edge 打开扩展页 → 开发者模式 → 加载已解压的扩展程序 → 选择「浏览器插件」目录。");
     extBox->setWordWrap(true);
@@ -279,19 +343,28 @@ void Panel::openSettings(){
     connect(ok,&QPushButton::clicked,&dlg,&QDialog::accept);
     if(dlg.exec()==QDialog::Accepted){
         const QString m=modeBox->currentData().toString();
-        engineMode=m=="audio"?EngineMode::AudioOnly:(m=="web"?EngineMode::WebOnly:EngineMode::Auto);
-        accelMode=accelBox->currentData().toString()=="cpu"?AccelMode::CpuOnly:AccelMode::Auto;
+        const auto newEm=m=="audio"?EngineMode::AudioOnly:(m=="web"?EngineMode::WebOnly:EngineMode::Auto);
+        const auto newAm=accelBox->currentData().toString()=="cpu"?AccelMode::CpuOnly:AccelMode::Auto;
         const QString tk=transBox->currentData().toString();
-        translatorKind=tk=="custom"?TranslatorKind::CustomApi:(tk=="argos"?TranslatorKind::LocalArgos:TranslatorKind::LocalLlm);
-        if(translatorKind==TranslatorKind::LocalLlm && !LocalLlmServer::available())
-            translatorKind=TranslatorKind::LocalArgos;
-        onlineCfg.enabled=(translatorKind==TranslatorKind::CustomApi);
-        onlineCfg.baseUrl=urlEdit->text().trimmed();
-        onlineCfg.apiKey=keyEdit->text().trimmed();
-        onlineCfg.model=modelEdit->text().trimmed();
-        if(engineMode==EngineMode::AudioOnly) webCueActive=false;
+        auto newTk=tk=="custom"?TranslatorKind::CustomApi:(tk=="argos"?TranslatorKind::LocalArgos:TranslatorKind::LocalLlm);
+        if(newTk==TranslatorKind::LocalLlm && !LocalLlmServer::available())
+            newTk=TranslatorKind::LocalArgos;
+        engineMode.store(newEm,std::memory_order_relaxed);
+        accelMode.store(newAm,std::memory_order_relaxed);
+        translatorKind.store(newTk,std::memory_order_relaxed);
+        {
+            std::lock_guard g(cfgLock);
+            onlineCfg.enabled=(newTk==TranslatorKind::CustomApi);
+            onlineCfg.baseUrl=urlEdit->text().trimmed();
+            onlineCfg.apiKey=keyEdit->text().trimmed();
+            onlineCfg.model=modelEdit->text().trimmed();
+        }
+        if(newEm==EngineMode::AudioOnly){
+            webCueActive.store(false,std::memory_order_relaxed);
+            webCueAtMs.store(0,std::memory_order_relaxed);
+        }
         syncLocalLlm();
-        jobs.push(jobs.current(),Jobs::Control,[a=accelMode](auto& ctx){ctx.engine.setAccel(a);});
+        jobs.push(jobs.current(),Jobs::Control,[a=newAm](auto& ctx){ctx.engine.setAccel(a);});
         save();
         if(hint) hint->setText("已保存引擎与加速设置");
     }
@@ -438,11 +511,17 @@ void Panel::renderHistory(){
             "QPushButton{background:#e7ebf7;color:#4f5d7d;border:0;border-radius:8px;padding:5px 10px;font-size:12px;font-weight:600;}QPushButton:hover{background:#dce1f4;}");
     }
 
-    // Keep text-only history rows exact for clean copy & HISTORY-120; enrich video rows with subtle timestamps.
+    // Track exact block ranges per history entry so single-line/multi-line rows select & delete accurately.
+    historyBlocks.clear();
+    int blockCursor=0;
     if(historyFilter=="video"){
         QString html;
         for(const auto& it:displayedHistory){
             const bool warnSame=it.zh.startsWith("〔请核对原文〕") && it.zh.mid(7).trimmed()==it.en.trimmed();
+            const int enLines=std::max(1,int(it.en.count('\n'))+1);
+            const int zhLines=warnSame?0:std::max(1,int(it.zh.count('\n'))+1);
+            historyBlocks.push_back({blockCursor,blockCursor+enLines+zhLines-1});
+            blockCursor+=enLines+zhLines;
             html+=QString("<p style='margin:0 0 3px;color:#64748b;font-size:11px;'>"
                           "<span style='background:#eef2fb;color:#52607e;font-family:Consolas;font-size:11px;'>%1</span> %2</p>")
                   .arg(shortTime(it.ms),it.en.toHtmlEscaped());
@@ -454,6 +533,14 @@ void Panel::renderHistory(){
         }
         log->setHtml(html);
     }else{
+        for(const auto& it:displayedHistory){
+            const bool warnSame=it.zh.startsWith("〔请核对原文〕") && it.zh.mid(7).trimmed()==it.en.trimmed();
+            const bool showEn=!warnSame && it.en!=it.zh;
+            const int enLines=showEn?std::max(1,int(it.en.count('\n'))+1):0;
+            const int zhLines=std::max(1,int(it.zh.count('\n'))+1);
+            historyBlocks.push_back({blockCursor,blockCursor+enLines+zhLines-1});
+            blockCursor+=enLines+zhLines;
+        }
         log->setHtml(documentHtml(toPairs(displayedHistory),true,16));
     }
     if(undoBtn) undoBtn->setVisible(!undoHistory.empty());
@@ -476,8 +563,8 @@ void Panel::exportHistory(){
     }
     QTextStream out(&f);
     out.setEncoding(QStringConverter::Utf8);
+    std::vector<HistoryItem> ordered(list.rbegin(),list.rend());
     if(path.endsWith(".srt",Qt::CaseInsensitive)){
-        std::vector<HistoryItem> ordered(list.rbegin(),list.rend());
         for(size_t i=0;i<ordered.size();++i){
             qint64 startMs=ordered[i].ms>0?ordered[i].ms:qint64(i*3500);
             qint64 endMs=(i+1<ordered.size() && ordered[i+1].ms>startMs)?std::min(startMs+6000,ordered[i+1].ms-80):startMs+3400;
@@ -486,12 +573,12 @@ void Panel::exportHistory(){
             out<<"\n";
         }
     }else if(path.endsWith(".md",Qt::CaseInsensitive)){
-        for(const auto& it:list){
+        for(const auto& it:ordered){
             out<<"- **"<<it.zh<<"**\n";
             if(it.en!=it.zh) out<<"  "<<it.en<<"\n";
         }
     }else{
-        out<<copyText(toPairs(list),true)<<"\n";
+        out<<copyText(toPairs(ordered),true)<<"\n";
     }
 }
 void Panel::showHistory(){
@@ -569,10 +656,16 @@ void Panel::showHistory(){
         });
         connect(undoBtn,&QPushButton::clicked,this,[this]{
             if(undoHistory.empty()) return;
+            auto restoreInto=[](std::vector<HistoryItem>& dst,const HistoryItem& it,size_t limit){
+                for(const auto& ex:dst)
+                    if(ex.en==it.en && ex.zh==it.zh && ex.ms==it.ms) return;
+                dst.push_back(it);
+                if(dst.size()>limit) dst.resize(limit);
+            };
             for(const auto& it:undoHistory){
-                if(it.kind=="video") videoHistory.push_back(it);
-                else if(it.kind=="web") webHistory.push_back(it);
-                else textHistory.push_back(it);
+                if(it.kind=="video") restoreInto(videoHistory,it,500);
+                else if(it.kind=="web") restoreInto(webHistory,it,120);
+                else restoreInto(textHistory,it,120);
             }
             undoHistory.clear();
             renderHistory();
@@ -597,7 +690,10 @@ void Panel::showHistory(){
                 for(int i=0;i<int(displayedHistory.size());++i)
                     if(displayedHistory[i].en.contains(sel,Qt::CaseInsensitive) || displayedHistory[i].zh.contains(sel,Qt::CaseInsensitive)) return i;
             }
-            const auto b=log->textCursor().blockNumber();
+            const int b=log->textCursor().blockNumber();
+            for(int i=0;i<int(historyBlocks.size()) && i<int(displayedHistory.size());++i){
+                if(b>=historyBlocks[i].first && b<=historyBlocks[i].second) return i;
+            }
             return std::clamp(b/2,0,int(displayedHistory.size())-1);
         };
         connect(cOne,&QPushButton::clicked,this,[this,pickSelected]{
@@ -836,13 +932,18 @@ void Panel::submit(int token,bool best,Clip clip){
     // Skip Whisper + translation for drafts when final-only mode is active.
     if(!clip.final && skipDrafts.load(std::memory_order_relaxed))return;
     // In Auto mode, yield cleanly to 0-latency web subtitle cues while they are active.
-    if(engineMode==EngineMode::WebOnly) return;
-    if(engineMode==EngineMode::Auto && webCueActive && webCueClock.isValid() && webCueClock.elapsed()<3500) return;
-    if(webCueActive && webCueClock.isValid() && webCueClock.elapsed()>=3500) webCueActive=false;
+    const auto em=engineMode.load(std::memory_order_relaxed);
+    if(em==EngineMode::WebOnly) return;
+    if(em==EngineMode::Auto && webCueActive.load(std::memory_order_relaxed)){
+        const qint64 age=QDateTime::currentMSecsSinceEpoch()-webCueAtMs.load(std::memory_order_relaxed);
+        if(age<3500) return;
+        webCueActive.store(false,std::memory_order_relaxed);
+    }
     auto kind=clip.final?Jobs::Final:Jobs::Draft;
-    auto accel=accelMode;
+    auto accel=accelMode.load(std::memory_order_relaxed);
     auto ocfg=activeTranslatorConfig();
-    jobs.push(token,kind,[this,token,best,accel,ocfg,clip=std::move(clip),key=historyRevision.load()](Jobs::Context& ctx){
+    const bool isLocalLlm=(translatorKind.load(std::memory_order_relaxed)==TranslatorKind::LocalLlm);
+    jobs.push(token,kind,[this,token,best,accel,ocfg,isLocalLlm,clip=std::move(clip),key=historyRevision.load()](Jobs::Context& ctx){
         ctx.engine.setAccel(accel);
         ctx.engine.prepareSpeech(best);
         auto en=ctx.engine.recognize(clip.pcm,clip.final);
@@ -860,8 +961,9 @@ void Panel::submit(int token,bool best,Clip clip){
             ctx.lastDraftEn=en;
         }
         QString zh;
-        if(clip.final && ocfg.enabled){
+        if(clip.final && ocfg.enabled && (!isLocalLlm || localLlm.probeReady())){
             zh=translateOnline(ocfg,en,true,2200);
+            if(zh.isEmpty() && isLocalLlm) localLlm.markFailed();
         }
         if(zh.isEmpty()) zh=ctx.engine.sentence(en,!clip.final,true);
         const QString dev=ctx.engine.activeDevice();
@@ -879,7 +981,7 @@ void Panel::listen(){
     int token=jobs.current();
     bool best=speed->currentIndex()==1;
     auto id=device->currentData().toString();
-    auto accel=accelMode;
+    auto accel=accelMode.load(std::memory_order_relaxed);
     jobs.push(token,Jobs::Control,[best,accel](auto& ctx){ctx.engine.setAccel(accel);ctx.engine.prepareSpeech(best);});
     capture=std::jthread([this,token,best,id](std::stop_token stop){
         try {
@@ -944,6 +1046,9 @@ void Panel::pause(){
 void Panel::stop(bool restore){
     if(!live && !selectingPending && pads.empty() && restore){restoreWindow();return;}
     live=false; paused=false;selectingPending=false;targetWindow=nullptr;
+    webCueActive.store(false,std::memory_order_relaxed);
+    webCueAtMs.store(0,std::memory_order_relaxed);
+    lastWebCueEn.clear();
     typing.stop();ticker.stop();
     jobs.cancel();
     capture=std::jthread();

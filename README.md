@@ -1,8 +1,8 @@
 <p align="center"><img src="assets/logo.png" width="76" alt="译伴图标"></p>
 
-<h1 align="center">译伴 · YiBan 2.1</h1>
+<h1 align="center">译伴 · YiBan 2.5.1</h1>
 
-<p align="center">C++20 原生 Windows 应用。看英文视频、读英文网页。双语字幕和框选翻译都在电脑上运行。</p>
+<p align="center">C++20 原生 Windows 应用。纯本地双引擎同频英中翻译：网页字幕 0 延迟直读 + NVIDIA GPU 加速音频流式 + 本地 Qwen2.5-3B。</p>
 
 <p align="center"><a href="https://github.com/FelixSolomonLiu/YiBan/releases/latest"><strong>下载 Windows x64 版</strong></a>　·　<a href="#从源码构建">从源码构建</a>　·　<a href="https://github.com/FelixSolomonLiu/YiBan/issues">反馈问题</a></p>
 
@@ -14,6 +14,15 @@
 - 音频采集和模型推理分别运行在后台线程。语音片段按停顿切分，先显示草稿，停顿后校正。跟不上实时速度时优先保留整句，积压过多时会跳过旧片段。
 - 默认用 CPU INT8 推理。空闲时不打开音频设备，停止视频翻译后立即关闭回环。推理队列闲置 45 秒后释放模型，下次使用时会重新加载。
 - 安装目录、快捷方式和偏好设置与 [1.0 版](https://github.com/FelixSolomonLiu/YiBan/releases/tag/v1.0.0) 分开。两版可以同时保留，请一次运行一个版本，以免争用全局快捷键。
+
+## 2.5.1 新特性与修复
+
+- **双引擎自动切换（可在「引擎设置」自由选择，不强制）**：
+  - **网页字幕 0 延迟直读**：内置本机 `127.0.0.1:18432` 桥接服务（`src/bridge.{h,cpp}`）与 Chrome/Edge 扩展（`extension/`），支持 YouTube / TED / B站 / Coursera / HTML5 `<track>`，直读字幕时间轴并分批预译（`● 同频`），严格校验扩展/本地 `Origin` 防止外部网页伪造。
+  - **GPU 加速音频流式**：自动检测 NVIDIA CUDA（`cuda\cublas64_12.dll`）并在 GTX 1660 SUPER 上将 `small.en` 推理提速约 3×（`RTF ≈ 0.07`），无独显自动回退 CPU INT8；默认 `双行 + 仅定稿` 零队列等待，含谷底防碎切、重复幻觉去重与草稿前缀稳定。
+- **100% 纯本地 `Qwen2.5-3B` 翻译引擎**：可选在 `llm\` 放置 `llama-server.exe`（Vulkan）与 `.gguf` 模型，随译伴自动启停（Windows Job Object 防僵尸回收显存），口语译文大幅优于轻量 Argos；同时保留 Argos 与可选自定义 OpenAI 兼容 API（仅自定义 API 时 Key 明文存于 `preferences.ini`）。
+- **界面与体验**：Apple Siri 风格 60 FPS 动态声纹（`SiriWave`）、穿透安全胶囊、实时联动预览、滑动标签动画、文本页 `.txt`/`.md`/`.srt` 导入与拖拽及宽屏左右双栏（`≥880px`）、无边框圆角记录窗（实时计数、时间戳、精准行映射删除与去重撤销）、自定义词表 `glossary.txt`。
+- **2.5.1 稳定性修复**：补全 `build.ps1` / `build.py` / `Run.ps1` 的 `Qt6Network`、`浏览器插件` 与可选 `cuda`/`llm` 拷贝；消除 `Panel::submit()` 跨线程数据竞争；加固本地桥接 `Origin` 校验、路由 `404`、取消兜底 `503` 与 LLM 断连熔断秒回退；扩展批译降为 8 条并限制缓存上限。
 
 ## 2.1 修复与使用说明
 
@@ -74,6 +83,8 @@
 git clone https://github.com/FelixSolomonLiu/YiBan.git
 Set-Location YiBan
 pwsh -File .\tools\build.ps1
+# 或使用跨版本 Python 3（无需 PowerShell 7）：
+python .\tools\build.py
 & ".\build\YiBan\译伴.exe"
 ```
 

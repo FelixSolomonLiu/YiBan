@@ -137,7 +137,7 @@ def copy_runtime(target: Path, env: dict):
             shutil.copy2(f, target / f.name)
     for f in (DEPS / "bin").glob("*.dll"):
         shutil.copy2(f, target / f.name)
-    for name in ("Core", "Gui", "Widgets", "Svg"):
+    for name in ("Core", "Gui", "Widgets", "Svg", "Network"):
         shutil.copy2(DEPS / f"Qt/bin/Qt6{name}.dll", target / f"Qt6{name}.dll")
     for rel in ("platforms/qwindows.dll", "imageformats/qico.dll"):
         dst = target / rel
@@ -145,6 +145,11 @@ def copy_runtime(target: Path, env: dict):
         shutil.copy2(DEPS / "Qt/plugins" / rel, dst)
     for folder in ("assets", "licenses"):
         shutil.copytree(ROOT / folder, target / folder, dirs_exist_ok=True)
+    if (ROOT / "extension").is_dir():
+        shutil.copytree(ROOT / "extension", target / "浏览器插件", dirs_exist_ok=True)
+    for opt in ("cuda", "llm"):
+        if (DEPS / opt).is_dir():
+            shutil.copytree(DEPS / opt, target / opt, dirs_exist_ok=True)
     shutil.copytree(DEPS / "models", target / "models", dirs_exist_ok=True)
     for f in (DEPS / "licenses").glob("*.txt"):
         shutil.copy2(f, target / "licenses" / f.name)

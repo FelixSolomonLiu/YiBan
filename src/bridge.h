@@ -34,6 +34,7 @@ private:
     StatusProvider statusProvider;
     void handleConnection();
     void processHttp(class QTcpSocket* sock,const QByteArray& raw);
-    void sendJson(class QTcpSocket* sock,int status,const QByteArray& body);
+    void sendJson(class QTcpSocket* sock,int status,const QByteArray& body,const QByteArray& origin={});
+    static bool isAllowedOrigin(const QByteArray& origin);
 };
 }

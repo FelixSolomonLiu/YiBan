@@ -121,7 +121,8 @@ static void textCases(){
     t.start(paragraph);
     require(until([&]{return !t.target->toPlainText().isEmpty();}),"first batch");
     auto before=t.target->toPlainText().count('\n')+1;
-    btn(&w,"网页框选")->click();spin(300);btn(&w,"文本翻译")->click();spin(1600);
+    btn(&w,"网页框选")->click();spin(300);btn(&w,"文本翻译")->click();
+    until([&]{return t.target->toPlainText().endsWith("退出登录");},5000);
     auto current=t.target->toPlainText();
     check("TEXT-SWITCH",current.endsWith("退出登录"),QString("input=9 before=%1 after=%2 last=%3 status=%4")
         .arg(before).arg(current.count('\n')+1).arg(current.section('\n',-1),state(&w)));

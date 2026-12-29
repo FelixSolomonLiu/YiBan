@@ -13,12 +13,12 @@
 #include <QScreen>
 #include <QScrollArea>
 #include <QMenu>
-#include <QComboBox>
 #include <QLineEdit>
 #include <QSizeGrip>
 #include <QElapsedTimer>
 #include <QVariantAnimation>
 #include <atomic>
+#include <mutex>
 
 namespace yiban {
 struct HistoryItem {
@@ -36,15 +36,15 @@ class Panel:public QWidget{
     bool mainExcludeCapture=false;
     bool kbFocus=false;
     bool previewAudioOn=false;
-    bool webCueActive=false;
-    EngineMode engineMode=EngineMode::Auto;
-    AccelMode accelMode=AccelMode::Auto;
-    TranslatorKind translatorKind=TranslatorKind::LocalLlm;
+    std::atomic<bool> webCueActive=false;
+    std::atomic<qint64> webCueAtMs=0;
+    std::atomic<EngineMode> engineMode=EngineMode::Auto;
+    std::atomic<AccelMode> accelMode=AccelMode::Auto;
+    std::atomic<TranslatorKind> translatorKind=TranslatorKind::LocalLlm;
+    mutable std::mutex cfgLock;
     OnlineConfig onlineCfg;
     BridgeServer bridge;
     LocalLlmServer localLlm;
-    QElapsedTimer webCueClock;
-    QString activeBackendText;
     QString lastWebCueEn;
     HWND targetWindow=nullptr;
     QString targetAppName;
@@ -62,6 +62,7 @@ class Panel:public QWidget{
     void openSettings();
     void setupBridge();
     void syncLocalLlm();
+    void refreshDevHint();
     OnlineConfig activeTranslatorConfig() const;
     void importTextFile(QString path={});
     void updateCharCount();
@@ -79,7 +80,7 @@ class Panel:public QWidget{
     QSizeGrip* panelGrip=nullptr;
     QAction* excludeAction=nullptr;
     QAction* throughAction=nullptr;
-    QLabel *keyHint=nullptr,*hint=nullptr,*sizes[2]{},*charBadge=nullptr;
+    QLabel *keyHint=nullptr,*hint=nullptr,*sizes[2]{},*charBadge=nullptr,*devHintLabel=nullptr;
     QLabel *srcLbl=nullptr,*dstLbl=nullptr;
     QPushButton *clearTxtBtn=nullptr,*pasteTxtBtn=nullptr,*copyTxtBtn=nullptr;
     QWidget* pages[3]{};
@@ -96,6 +97,7 @@ class Panel:public QWidget{
     QImage previous;
     std::vector<HistoryItem> videoHistory,webHistory,textHistory,undoHistory;
     std::vector<HistoryItem> displayedHistory;
+    std::vector<std::pair<int,int>> historyBlocks;
     int selectedHistoryIdx=-1;
     QString historyFilter="all",historyQuery,undoKind;
     QPointer<QWidget> records;

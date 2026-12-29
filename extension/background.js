@@ -26,7 +26,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg.type === "translate-batch") {
-    bridgeFetch("/translate-batch", { method: "POST", body: { lines: msg.lines || [] }, timeout: 15000 }).then(sendResponse);
+    bridgeFetch("/translate-batch", { method: "POST", body: { lines: msg.lines || [] }, timeout: 25000 }).then(sendResponse);
     return true;
   }
   if (msg.type === "cue") {
