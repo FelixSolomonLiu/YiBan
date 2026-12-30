@@ -156,7 +156,7 @@ Panel::Panel():
         if((live && display==screen) || !pads.empty()) stop();
     });
     tray.setIcon(windowIcon());
-    tray.setToolTip("译伴 2.6.2 · 纯本地双引擎同频翻译");
+    tray.setToolTip("译伴 2.6.3 · 纯本地双引擎同频翻译");
     menu.addAction("返回主窗口",this,[this]{activateSession();});
     hotkeyMenuActs[0]=menu.addAction("视频翻译    "+formatHotkeyDisplay(hotkeySeqs[0]),this,[this]{videoKey();});
     hotkeyMenuActs[1]=menu.addAction("框选网页    "+formatHotkeyDisplay(hotkeySeqs[1]),this,[this]{selectArea();});
@@ -202,7 +202,7 @@ void Panel::layoutPanel(){
     logo->setPixmap(QIcon("assets/logo.png").pixmap(QSize(40,40),devicePixelRatioF()));
     brandTitle=label(this,{72,11,56,46},"译伴",22,ink,true);
     brandSub=label(this,{124,14,68,42},"实时翻译",12.5,muted);
-    verBadge=label(this,{192,22,48,25},"2.6.2",11,purple,true,Qt::AlignCenter);
+    verBadge=label(this,{192,22,48,25},"2.6.3",11,purple,true,Qt::AlignCenter);
     themeBtn=button(this,{358,17,34,34},"","moon","切换深浅色主题",[this]{darkMode=!darkMode;applyTheme();save();});
     gearBtn=button(this,{394,17,34,34},"","settings","引擎与加速设置",[this]{openSettings();});
     histBtn=button(this,{430,17,34,34},"","history","本次记录",[this]{showHistory();});

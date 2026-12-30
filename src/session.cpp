@@ -118,6 +118,10 @@ public:
     explicit StyledCombo(bool dk=false,QWidget* parent=nullptr):QComboBox(parent),dark(dk){
         setCursor(Qt::PointingHandCursor);
     }
+    void showPopup() override {
+        polishCombo(this,dark);
+        QComboBox::showPopup();
+    }
 protected:
     void paintEvent(QPaintEvent* e) override {
         QComboBox::paintEvent(e);
@@ -185,6 +189,39 @@ protected:
         QDialog::mousePressEvent(e);
     }
 };
+void showNotice(QWidget* parent,bool dark,const QString& title,const QString& body,bool warn=false){
+    RoundedDialog dlg(parent,dark,title);
+    dlg.resize(396,158);
+    auto* lay=new QVBoxLayout(&dlg);
+    lay->setContentsMargins(18,14,18,15);
+    lay->setSpacing(10);
+    lay->addLayout(dlg.makeHeader(title));
+    auto* card=new QWidget;
+    card->setObjectName("noticeCard");
+    card->setStyleSheet(QString("#noticeCard{background:%1;border:1px solid %2;border-radius:10px;}")
+        .arg(dark?"#1b2240":"#ffffff",dark?"#2f3961":"#dfe4f4"));
+    auto* cl=new QHBoxLayout(card);
+    cl->setContentsMargins(14,12,14,12);
+    cl->setSpacing(10);
+    auto* dot=new QLabel("●");
+    dot->setStyleSheet(QString("font-size:11px;border:0;background:transparent;color:%1;").arg(warn?"#f59e0b":"#3b82f6"));
+    auto* msg=new QLabel(body);
+    msg->setWordWrap(true);
+    msg->setStyleSheet(QString("font-size:13px;border:0;background:transparent;color:%1;").arg(dark?"#e6ecff":"#1d2a49"));
+    cl->addWidget(dot,0,Qt::AlignVCenter);
+    cl->addWidget(msg,1,Qt::AlignVCenter);
+    lay->addWidget(card,1);
+    auto* row=new QHBoxLayout;
+    row->addStretch();
+    auto* ok=new QPushButton("知道了");
+    ok->setCursor(Qt::PointingHandCursor);
+    ok->setStyleSheet(QString("QPushButton{background:%1;color:white;border:0;border-radius:8px;padding:7px 18px;font-size:12.5px;font-weight:600;}QPushButton:hover{background:%2;}")
+        .arg(dark?"#6558f5":"#594df1",dark?"#7367fa":"#4c41dc"));
+    QObject::connect(ok,&QPushButton::clicked,&dlg,&QDialog::accept);
+    row->addWidget(ok);
+    lay->addLayout(row);
+    dlg.exec();
+}
 QString formatModelDisplay(const QString& pathOrName){
     // Use completeBaseName() so "qwen2.5-3b-..." is NOT truncated at the first dot!
     const QString stem=QFileInfo(pathOrName).completeBaseName();
@@ -343,9 +380,13 @@ void Panel::applyTheme(){
     for(auto* ch:comboChevrons)
         if(ch) ch->setPixmap(icon("down",darkMode?"#98a6cb":"#697695").pixmap(QSize(14,14),ch->devicePixelRatioF()));
     const QString cCss=themedComboCss(darkMode);
-    if(device) device->setStyleSheet(cCss);
-    if(speed) speed->setStyleSheet(cCss);
-    if(period) period->setStyleSheet(cCss);
+    if(device){device->setStyleSheet(cCss);polishCombo(device,darkMode);}
+    if(speed){speed->setStyleSheet(cCss);polishCombo(speed,darkMode);}
+    if(period){period->setStyleSheet(cCss);polishCombo(period,darkMode);}
+    // Apply unified rounded QMenu, QToolTip, and slim QScrollBar globally (tray menu, edit menus, tooltips, lists).
+    qApp->setStyleSheet(globalPopupStyle(darkMode));
+    menu.setWindowFlags(menu.windowFlags()|Qt::FramelessWindowHint|Qt::NoDropShadowWindowHint);
+    menu.setAttribute(Qt::WA_TranslucentBackground);
     const QString eCss=darkMode
         ?"QPlainTextEdit{background:#141a32;border:1px solid #2d365c;border-radius:12px;padding:9px;font-size:15px;color:#edf1ff;selection-background-color:#5e55ea;}QPlainTextEdit:focus{border:1px solid #8884fb;}"
         :"QPlainTextEdit{background:white;border:1px solid #dfe4f4;border-radius:12px;padding:9px;font-size:15px;color:#182747;selection-background-color:#5e55ea;}QPlainTextEdit:focus{border:1px solid #8884fb;}";
@@ -794,7 +835,7 @@ void Panel::openSettings(){
     auto* lay=new QVBoxLayout(&dlg);
     lay->setContentsMargins(18,14,18,16);
     lay->setSpacing(12);
-    lay->addLayout(dlg.makeHeader("引擎与偏好设置","2.6.2"));
+    lay->addLayout(dlg.makeHeader("引擎与偏好设置","2.6.3"));
 
     // Segmented 3-tab bar keeping the dialog crisp and compact (~440px instead of 643px).
     auto* tabShell=new QWidget;
@@ -1280,14 +1321,14 @@ void Panel::exportHistory(){
     else if(historyFilter=="web") list=webHistory;
     else if(historyFilter=="text") list=textHistory;
     else { list=videoHistory; list.insert(list.end(),webHistory.begin(),webHistory.end()); list.insert(list.end(),textHistory.begin(),textHistory.end()); }
-    if(list.empty()){QMessageBox::information(records,"译伴 · 导出","当前分类没有可导出的记录。");return;}
+    if(list.empty()){showNotice(records,darkMode,"导出提示","当前分类没有可导出的记录。",false);return;}
     QString path=QFileDialog::getSaveFileName(records,"导出译伴记录",
         historyFilter=="video"?"译伴字幕.srt":"译伴记录.md",
         "SubRip 字幕 (*.srt);;Markdown (*.md);;纯文本 (*.txt)");
     if(path.isEmpty()) return;
     QFile f(path);
     if(!f.open(QIODevice::WriteOnly|QIODevice::Text|QIODevice::Truncate)){
-        QMessageBox::warning(records,"译伴 · 导出","无法写入所选文件。");return;
+        showNotice(records,darkMode,"无法写入文件","无法写入所选路径，请检查目录权限后重试。",true);return;
     }
     QTextStream out(&f);
     out.setEncoding(QStringConverter::Utf8);
@@ -1533,7 +1574,7 @@ void Panel::fail(int token,QString message){
         stop();
         refreshDevices();
         hint->setText("翻译已停止，请检查设备或程序文件");
-        QMessageBox::warning(this,"译伴 · 无法继续",message.left(600));
+        showNotice(this,darkMode,"译伴 · 无法继续",message.left(600),true);
     });
 }
 void Panel::streamText(int token,Jobs::Context& ctx,QString text,bool page,int historyKey){

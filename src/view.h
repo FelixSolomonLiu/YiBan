@@ -1,6 +1,7 @@
 #pragma once
 #include "engine.h"
 #include <QWidget>
+#include <QComboBox>
 #include <QLabel>
 #include <QPushButton>
 #include <QTextBrowser>
@@ -20,6 +21,8 @@ QPushButton* button(QWidget* owner,QRect rect,QString text,QString symbol,QStrin
 QString documentHtml(const Pairs& list,bool bilingual,int px,bool dark=false);
 QString copyText(const Pairs& list,bool bilingual=false);
 void boundedMove(QWidget* w,QPoint pos);
+QString globalPopupStyle(bool dark);
+void polishCombo(QComboBox* combo,bool dark);
 
 class Selection:public QWidget {
     QPoint start,end;

@@ -11,6 +11,9 @@
 #include <QWindow>
 #include <QMouseEvent>
 #include <QScrollBar>
+#include <QStyledItemDelegate>
+#include <QAbstractItemView>
+#include <QListView>
 #include <QTextLayout>
 #include <QSizeGrip>
 #include <QEasingCurve>
@@ -325,6 +328,71 @@ void boundedMove(QWidget* w,QPoint pos){
     QRect area=screen->availableGeometry();
     w->move(std::clamp(pos.x(),area.left(),std::max(area.left(),area.right()-w->width()+1)),
             std::clamp(pos.y(),area.top(),std::max(area.top(),area.bottom()-w->height()+1)));
+}
+QString globalPopupStyle(bool dark){
+    // Unified sleek rounded styling for tray QMenu, edit context menus, QToolTip, and slim QScrollBar everywhere.
+    if(dark){
+        return "QMenu{background:#181f39;color:#e6ecff;border:1px solid #343f6b;border-radius:11px;padding:5px;font-size:12.5px;}"
+               "QMenu::item{padding:7px 14px;border-radius:7px;background:transparent;color:#dce4ff;}"
+               "QMenu::item:selected{background:#2c3461;color:#f3f4ff;}"
+               "QMenu::item:disabled{color:#5e6c91;}"
+               "QMenu::separator{height:1px;background:#2a3357;margin:4px 8px;}"
+               "QMenu::indicator{width:10px;height:10px;margin-left:8px;border-radius:5px;border:1.5px solid #495787;background:transparent;}"
+               "QMenu::indicator:checked{background:#7d72ff;border-color:#a59eff;}"
+               "QToolTip{background:#1d2442;color:#eef2ff;border:1px solid #3c4878;border-radius:8px;padding:5px 9px;font-size:12px;}"
+               "QScrollBar:vertical{width:7px;background:transparent;margin:2px 0;}"
+               "QScrollBar::handle:vertical{background:#3c4973;border-radius:3.5px;min-height:24px;}"
+               "QScrollBar::handle:vertical:hover{background:#526194;}"
+               "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical,QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{height:0;background:transparent;}"
+               "QScrollBar:horizontal{height:7px;background:transparent;margin:0 2px;}"
+               "QScrollBar::handle:horizontal{background:#3c4973;border-radius:3.5px;min-width:24px;}"
+               "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal,QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal{width:0;background:transparent;}";
+    }
+    return "QMenu{background:#ffffff;color:#1d2a49;border:1px solid #d5dcf2;border-radius:11px;padding:5px;font-size:12.5px;}"
+           "QMenu::item{padding:7px 14px;border-radius:7px;background:transparent;color:#273454;}"
+           "QMenu::item:selected{background:#eeecff;color:#4f43e0;}"
+           "QMenu::item:disabled{color:#9ca8c4;}"
+           "QMenu::separator{height:1px;background:#e8ecf6;margin:4px 8px;}"
+           "QMenu::indicator{width:10px;height:10px;margin-left:8px;border-radius:5px;border:1.5px solid #c3cce6;background:transparent;}"
+           "QMenu::indicator:checked{background:#594df1;border-color:#594df1;}"
+           "QToolTip{background:#192342;color:#f3f6ff;border:1px solid #303d66;border-radius:8px;padding:5px 9px;font-size:12px;}"
+           "QScrollBar:vertical{width:7px;background:transparent;margin:2px 0;}"
+           "QScrollBar::handle:vertical{background:#cdd5ea;border-radius:3.5px;min-height:24px;}"
+           "QScrollBar::handle:vertical:hover{background:#aebad8;}"
+           "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical,QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{height:0;background:transparent;}"
+           "QScrollBar:horizontal{height:7px;background:transparent;margin:0 2px;}"
+           "QScrollBar::handle:horizontal{background:#cdd5ea;border-radius:3.5px;min-width:24px;}"
+           "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal,QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal{width:0;background:transparent;}";
+}
+void polishCombo(QComboBox* c,bool dark){
+    if(!c) return;
+    if(!qobject_cast<QStyledItemDelegate*>(c->itemDelegate()) || !c->property("yibanPolished").toBool()){
+        c->setItemDelegate(new QStyledItemDelegate(c));
+        c->setProperty("yibanPolished",true);
+    }
+    auto* v=c->view();
+    if(v){
+        v->setFrameShape(QFrame::NoFrame);
+        v->setFocusPolicy(Qt::NoFocus);
+        if(auto* lv=qobject_cast<QListView*>(v)) lv->setSpacing(2);
+        v->setStyleSheet(dark
+            ?"QAbstractItemView{background:#181f39;color:#e6ecff;border:1px solid #343f6b;border-radius:11px;padding:4px;outline:0;font-size:13px;}"
+             "QAbstractItemView::item{min-height:28px;padding:3px 10px;border-radius:7px;color:#dce4ff;}"
+             "QAbstractItemView::item:hover{background:#262f59;color:#f5f7ff;}"
+             "QAbstractItemView::item:selected{background:#5f55ea;color:white;}"
+            :"QAbstractItemView{background:#ffffff;color:#1d2a49;border:1px solid #d5dcf2;border-radius:11px;padding:4px;outline:0;font-size:13px;}"
+             "QAbstractItemView::item{min-height:28px;padding:3px 10px;border-radius:7px;color:#273454;}"
+             "QAbstractItemView::item:hover{background:#f2f3fc;color:#192847;}"
+             "QAbstractItemView::item:selected{background:#eeecff;color:#4f43e0;}");
+        if(auto* cont=v->parentWidget()){
+            cont->setObjectName("comboPopup");
+            if(cont->isWindow()){
+                cont->setWindowFlags(Qt::Popup|Qt::FramelessWindowHint|Qt::NoDropShadowWindowHint);
+                cont->setAttribute(Qt::WA_TranslucentBackground);
+            }
+            cont->setStyleSheet("#comboPopup{background:transparent;border:0;}");
+        }
+    }
 }
 Selection::Selection(QScreen* screen,std::function<void(QRect)> accept,Action cancel):
     QWidget(nullptr,Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::Tool),
