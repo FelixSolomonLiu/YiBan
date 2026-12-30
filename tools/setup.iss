@@ -1,16 +1,16 @@
 ﻿; Build with Inno Setup 6 (Unicode). No elevated privileges are required.
 ; Pass /DLite=1 to build the GitHub-uploadable Lite installer (excludes cuda/ and llm/).
-#define Version "2.6.0"
+#define Version "2.6.6"
 #ifndef Lite
 #define Lite 0
 #endif
 [Setup]
 AppId=FelixSolomonLiu.YiBan.Native
 #if Lite
-AppName=译伴 2.6.0 轻量版
+AppName=译伴 {#Version} 轻量版
 OutputBaseFilename=YiBan-{#Version}-Windows-x64-Lite-Setup
 #else
-AppName=译伴 2.6.0
+AppName=译伴 {#Version}
 OutputBaseFilename=YiBan-{#Version}-Windows-x64-Setup
 #endif
 AppVersion={#Version}
