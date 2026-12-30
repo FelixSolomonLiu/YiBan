@@ -4,6 +4,7 @@
 #include <QComboBox>
 #include <QLabel>
 #include <QPushButton>
+#include <QSlider>
 #include <QTextBrowser>
 #include <QTimer>
 #include <QElapsedTimer>
@@ -138,8 +139,10 @@ class Float:public QWidget {
     QTimer hideBar,clearAfter,holdTimer,progressTimer;
     SiriWave* siri=nullptr;
     RescueChip* rescue=nullptr;
-    QLabel *status,*meter=nullptr,*sizeBadge=nullptr;
-    QPushButton *pauseButton=nullptr,*dual=nullptr,*finalBtn=nullptr,*twoLineBtn=nullptr,*throughBtn=nullptr;
+    QLabel *status,*meter=nullptr,*sizeBadge=nullptr,*opacityVal=nullptr;
+    QWidget* morePop=nullptr;
+    QSlider* opacitySlider=nullptr;
+    QPushButton *pauseButton=nullptr,*dual=nullptr,*finalBtn=nullptr,*twoLineBtn=nullptr,*throughBtn=nullptr,*moreBtn=nullptr;
     QTextBrowser* browser=nullptr;
     QString hint;
     QRect back,prevBack;
@@ -148,6 +151,10 @@ class Float:public QWidget {
     void advanceQueue();
     int minHoldMs(const Pairs& lines) const;
     void showBarSmooth(bool show);
+    void toggleMorePop();
+    void closeMorePop();
+    void positionMorePop();
+    void refreshFinalChip();
     void arrange();
     void refresh();
     void fontDelta(int delta);

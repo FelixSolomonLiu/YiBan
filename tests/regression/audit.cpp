@@ -447,10 +447,17 @@ static void overlayCases(){
     cap.content({{"The train leaves in ten minutes.","火车将在十分钟后出发。"}},true);
     spin(150);shot(&cap,"voice-normal");
     cap.setPaused(true);spin(60);
-    btn(&cap,"放大字号")->click();
+    btn(&cap,"更多控制")->click();spin(60);
+    QWidget* popWin=nullptr;
+    for(auto* w:qApp->topLevelWidgets()) if(w->isVisible() && w->objectName()=="islandMore") popWin=w;
+    require(popWin,"more popover missing");
+    btn(popWin,"放大字号")->click();
     check("FONT-SIZE",vs.px==28,"A+ adds 2 px");
-    btn(&cap,"切换背景深浅")->click();
+    auto* opSlider=popWin->findChild<QSlider*>();
+    require(opSlider,"opacity slider missing");
+    opSlider->setValue(66);spin(30);
     check("OPACITY",vs.opacity!=82,"opacity changed");
+    btn(&cap,"更多控制")->click();spin(40);
     cap.setPaused(false);
     cap.content({{"Please visit https://example.org/"+QString(112,'A'),"请访问 https://example.org/"+QString(112,'A')}},true);
     spin(80);shot(&cap,"long-token");
@@ -650,8 +657,16 @@ static void extendedCases(){
     spin(2300);
     const int twoLineH=paced.height();
     paced.setPaused(true);spin(40);
-    btn(&paced,"双行滚动")->click();spin(60);
+    btn(&paced,"更多控制")->click();spin(60);
+    QPushButton* twoLineToggle=nullptr;
+    for(auto* b:paced.findChildren<QPushButton*>())
+        if(b->toolTip().startsWith("双行滚动")) twoLineToggle=b;
+    check("ISLAND-POPOVER-OPEN",twoLineToggle && twoLineToggle->window() && twoLineToggle->window()->isVisible(),"more popover opens cleanly above island bar");
+    require(twoLineToggle,"twoLineToggle missing");
+    twoLineToggle->click();spin(60);
     check("TWOLINE-TOGGLE",!pacingStyle.twoLine && paced.height()<twoLineH,QString("twoLineH=%1 singleH=%2").arg(twoLineH).arg(paced.height()));
+    btn(&paced,"更多控制")->click();spin(60);
+    check("ISLAND-POPOVER-CLOSE",twoLineToggle->window() && !twoLineToggle->window()->isVisible(),"more popover closes cleanly on second click");
     // 2.3.0 UI checks: SiriWave exists on video toolbar; RescueChip toggles with click-through.
     SiriWave* wave=nullptr;
     for(auto w:paced.findChildren<QWidget*>()) if(auto s=dynamic_cast<SiriWave*>(w)){wave=s;break;}

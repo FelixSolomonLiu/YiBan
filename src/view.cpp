@@ -17,6 +17,10 @@
 #include <QTextLayout>
 #include <QSizeGrip>
 #include <QEasingCurve>
+#include <QHBoxLayout>
+#include <QVBoxLayout>
+#include <QSlider>
+#include <QHideEvent>
 #include <windows.h>
 #include <cmath>
 #include <numbers>
@@ -134,16 +138,21 @@ void SiriWave::paintEvent(QPaintEvent*){
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
     const float w=float(width()), h=float(height()), cy=h*0.5f;
-    // Soft ambient plasma halo pulsing with live voice level.
+    // Soft ambient plasma halo pulsing with live voice level, scaled to fit height without clipping.
     if(!paused){
-        QRadialGradient halo(w*0.5f,cy,std::max(w*0.42f,16.f));
-        const int glowAlpha=int(28+currentAmp*65);
+        p.save();
+        p.translate(w*0.5f,cy);
+        const float rx=std::max(16.f,w*0.46f), ry=std::max(10.f,h*0.46f);
+        p.scale(1.0f,ry/rx);
+        QRadialGradient halo(0.f,0.f,rx);
+        const int glowAlpha=int(26+currentAmp*62);
         halo.setColorAt(0.0,QColor(95,120,255,glowAlpha));
         halo.setColorAt(0.55,QColor(56,232,255,glowAlpha/2));
         halo.setColorAt(1.0,QColor(0,0,0,0));
         p.setPen(Qt::NoPen);
         p.setBrush(halo);
-        p.drawRoundedRect(rect(),h*0.45f,h*0.45f);
+        p.drawEllipse(QPointF(0.f,0.f),rx,rx);
+        p.restore();
     }
     struct Ribbon { QColor color; float freq, speed, scale, offset; };
     const Ribbon ribbons[]={
@@ -433,6 +442,71 @@ void Selection::mouseReleaseEvent(QMouseEvent* e){
 void Selection::keyPressEvent(QKeyEvent* e){if(e->key()==Qt::Key_Escape) abort();}
 void Selection::closeEvent(QCloseEvent* e){e->ignore();abort();}
 
+namespace {
+QIcon dotIcon(bool on){
+    if(!on) return QIcon();
+    QPixmap pm(10,10);
+    pm.fill(Qt::transparent);
+    QPainter pt(&pm);
+    pt.setRenderHint(QPainter::Antialiasing);
+    pt.setPen(Qt::NoPen);
+    pt.setBrush(QColor(165,180,252,95));
+    pt.drawEllipse(QRectF(0.5,0.5,9,9));
+    pt.setBrush(QColor("#b8b3ff"));
+    pt.drawEllipse(QRectF(2.2,2.2,5.6,5.6));
+    return QIcon(pm);
+}
+class ToggleSwitch:public QPushButton {
+public:
+    explicit ToggleSwitch(QString tip,Action onToggle,QWidget* parent=nullptr):QPushButton(parent){
+        setCheckable(true);
+        setFixedSize(34,18);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+        setToolTip(tip);
+        setAccessibleName(tip);
+        setObjectName(tip);
+        connect(this,&QPushButton::clicked,this,[this,onToggle]{
+            onToggle();
+            update();
+        });
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter pt(this);
+        pt.setRenderHint(QPainter::Antialiasing);
+        const bool on=isChecked();
+        pt.setPen(Qt::NoPen);
+        pt.setBrush(on?QColor("#6c63ff"):QColor(255,255,255,36));
+        pt.drawRoundedRect(rect(),9,9);
+        const qreal tx=on?18.0:2.0;
+        pt.setBrush(QColor("#ffffff"));
+        pt.drawEllipse(QRectF(tx,2.0,14.0,14.0));
+    }
+};
+class IslandPopover:public QWidget {
+    Action onClosed;
+public:
+    explicit IslandPopover(QWidget* owner,Action closed):
+        QWidget(owner,Qt::Popup|Qt::FramelessWindowHint|Qt::NoDropShadowWindowHint),onClosed(std::move(closed)){
+        setObjectName("islandMore");
+        setAttribute(Qt::WA_TranslucentBackground);
+        setFixedSize(252,216);
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter pt(this);
+        pt.setRenderHint(QPainter::Antialiasing);
+        pt.setBrush(QColor(17,22,42,244));
+        pt.setPen(QPen(QColor(255,255,255,38),1.0));
+        pt.drawRoundedRect(QRectF(0.5,0.5,width()-1,height()-1),16,16);
+    }
+    void hideEvent(QHideEvent* e) override {
+        QWidget::hideEvent(e);
+        if(onClosed) onClosed();
+    }
+};
+}
 Float::Float(bool reader,Style& settings,Controls callbacks):
     QWidget(nullptr,Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::Tool),
     web(reader),style(settings),controls(std::move(callbacks)){
@@ -442,7 +516,9 @@ Float::Float(bool reader,Style& settings,Controls callbacks):
     setMouseTracking(true);
     bar=new QWidget(this);
     bar->setObjectName("bar");
-    bar->setStyleSheet("#bar{background:rgba(16,22,42,238);border:1px solid rgba(255,255,255,36);border-radius:13px;}");
+    bar->setStyleSheet(web
+        ?"#bar{background:rgba(16,22,42,238);border:1px solid rgba(255,255,255,36);border-radius:13px;}"
+        :"#bar{background:rgba(15,20,38,228);border:1px solid rgba(255,255,255,38);border-radius:22px;}");
     barOpacity=new QGraphicsOpacityEffect(bar);
     barOpacity->setOpacity(1.0);
     bar->setGraphicsEffect(barOpacity);
@@ -453,75 +529,245 @@ Float::Float(bool reader,Style& settings,Controls callbacks):
     });
 
     if(!web){
-        // Siri-style reactive voice-recognition wave + compact live status beside it.
+        // Scheme A (Minimal Dynamic Island) keeping the user's beloved horizontal Apple Siri wave ribbon on the left.
+        // Outer pill 44px (r=22), inner pills 30px (r=15) -> crisp 7px concentric top/bottom breathing room.
         siri=new SiriWave(bar,controls.pause);
-        siri->setGeometry(10,2,68,36);
-        status=label(bar,{82,2,80,36},"准备播放设备",11,"#c8d2ec");
-        int x=166;
-        auto sep=[&]{
+        siri->setGeometry(12,4,68,36);
+        status=label(bar,{84,7,78,30},"监听中",12,"#d6def7");
+        auto sep=[&](int sx){
             auto* v=new QWidget(bar);
-            v->setGeometry(x+2,11,1,18);
-            v->setStyleSheet("background:rgba(255,255,255,34);");
-            x+=8;
+            v->setGeometry(sx,14,1,16);
+            v->setStyleSheet("background:rgba(255,255,255,30);");
         };
-        auto tool=[&](QString symbol,QString text,QString tip,Action fn,int width=30){
-            auto b=button(bar,{x,4,width,32},text,symbol,tip,fn,true);
-            x+=width+4;
-            return b;
-        };
-        const QString checkedGlass="QPushButton:checked{background:rgba(99,102,241,92);border:1px solid rgba(165,180,252,155);color:#f3f5ff;}";
+        sep(167);
         // Hidden semantic pause button proxy preserves keyboard/test lookup ("暂停或继续") cleanly.
-        pauseButton=button(bar,{10,4,66,32},"","","暂停或继续  Ctrl + F10",controls.pause,true);
+        pauseButton=button(bar,{12,4,68,36},"","","暂停或继续  Ctrl + F10",controls.pause,true);
         pauseButton->setVisible(false);
-        sep();
-        finalBtn=tool("","仅定稿","仅看定稿或显示暂译",[this]{
+
+        finalBtn=new QPushButton("仅定稿",bar);
+        finalBtn->setGeometry(176,7,74,30);
+        finalBtn->setCheckable(true);
+        finalBtn->setChecked(style.finalOnly);
+        finalBtn->setCursor(Qt::PointingHandCursor);
+        finalBtn->setFocusPolicy(Qt::NoFocus);
+        finalBtn->setToolTip("仅看定稿或显示暂译");
+        finalBtn->setAccessibleName("仅看定稿或显示暂译");
+        finalBtn->setObjectName("仅看定稿或显示暂译");
+        finalBtn->setIconSize(QSize(10,10));
+        finalBtn->setStyleSheet(
+            "QPushButton{background:transparent;border:1px solid transparent;border-radius:15px;color:#b9c5e6;font-size:12.5px;font-weight:500;padding:0 8px;}"
+            "QPushButton:hover{background:rgba(255,255,255,20);color:#f3f5ff;}"
+            "QPushButton:checked{background:rgba(108,99,255,74);border:1px solid rgba(173,168,255,92);color:#f5f7ff;font-weight:600;}");
+        connect(finalBtn,&QPushButton::clicked,this,[this]{
             style.finalOnly=!style.finalOnly;
+            refreshFinalChip();
             if(style.finalOnly){
                 hasPendingDraft=false;
                 if(provisional){pairs.clear();hasText=false;provisional=false;holdTargetMs=0;holdTimer.stop();refresh();}
             }
             state(style.finalOnly?"仅显示定稿":"暂译会随语音修正");
             controls.save();
-        },54);
-        finalBtn->setCheckable(true);
-        finalBtn->setChecked(style.finalOnly);
-        finalBtn->setStyleSheet(finalBtn->styleSheet()+checkedGlass);
-        twoLineBtn=tool("","双行","双行滚动保留上一句",[this]{
+        });
+        refreshFinalChip();
+
+        dual=new QPushButton(style.dual?"双语":"中文",bar);
+        dual->setGeometry(254,7,52,30);
+        dual->setCursor(Qt::PointingHandCursor);
+        dual->setFocusPolicy(Qt::NoFocus);
+        dual->setToolTip("双语或仅中文");
+        dual->setAccessibleName("双语或仅中文");
+        dual->setObjectName("双语或仅中文");
+        dual->setStyleSheet(
+            "QPushButton{background:transparent;border:1px solid transparent;border-radius:15px;color:#c2cde9;font-size:12.5px;font-weight:500;padding:0 8px;}"
+            "QPushButton:hover{background:rgba(255,255,255,20);color:#f5f7ff;}");
+        connect(dual,&QPushButton::clicked,this,[this]{style.dual=!style.dual;refresh();controls.save();});
+
+        sep(311);
+
+        moreBtn=new QPushButton(bar);
+        moreBtn->setGeometry(319,7,30,30);
+        moreBtn->setCheckable(true);
+        moreBtn->setCursor(Qt::PointingHandCursor);
+        moreBtn->setFocusPolicy(Qt::NoFocus);
+        moreBtn->setToolTip("更多控制");
+        moreBtn->setAccessibleName("更多控制");
+        moreBtn->setObjectName("更多控制");
+        moreBtn->setIcon(icon("dots","#cfd8f2"));
+        moreBtn->setIconSize(QSize(16,16));
+        moreBtn->setStyleSheet(
+            "QPushButton{background:rgba(255,255,255,15);border:1px solid transparent;border-radius:15px;}"
+            "QPushButton:hover{background:rgba(255,255,255,30);}"
+            "QPushButton:checked{background:rgba(255,255,255,40);border-color:rgba(255,255,255,46);}");
+        connect(moreBtn,&QPushButton::clicked,this,[this]{toggleMorePop();});
+
+        auto* stopBtn=new QPushButton(bar);
+        stopBtn->setGeometry(355,7,30,30);
+        stopBtn->setCursor(Qt::PointingHandCursor);
+        stopBtn->setFocusPolicy(Qt::NoFocus);
+        stopBtn->setToolTip("停止  Ctrl + F11");
+        stopBtn->setAccessibleName("停止  Ctrl + F11");
+        stopBtn->setObjectName("停止  Ctrl + F11");
+        stopBtn->setIcon(icon("stop","#fda4af"));
+        stopBtn->setIconSize(QSize(12,12));
+        stopBtn->setStyleSheet(
+            "QPushButton{background:rgba(244,63,94,38);border:1px solid rgba(251,113,133,66);border-radius:15px;}"
+            "QPushButton:hover{background:rgba(244,63,94,72);border-color:rgba(253,164,175,115);}"
+            "QPushButton:pressed{background:rgba(244,63,94,95);}");
+        connect(stopBtn,&QPushButton::clicked,this,[this]{closeMorePop();controls.stop();});
+
+        bar->setFixedSize(394,44);
+
+        // Secondary frosted glass popover housing low-frequency switches, font stepper, opacity slider, and quick tools.
+        morePop=new IslandPopover(this,[this]{
+            if(moreBtn) moreBtn->setChecked(false);
+            if(!underMouse() && !paused && hasText) hideBar.start(900);
+        });
+        auto* pl=new QVBoxLayout(morePop);
+        pl->setContentsMargins(13,11,13,12);
+        pl->setSpacing(6);
+
+        auto addSwitchRow=[&](QString sym,QString text,QWidget* sw){
+            auto* row=new QWidget;
+            row->setStyleSheet("QWidget{background:transparent;border-radius:9px;} QWidget:hover{background:rgba(255,255,255,14);}");
+            auto* rl=new QHBoxLayout(row);
+            rl->setContentsMargins(6,5,6,5);
+            rl->setSpacing(8);
+            auto* ic=new QLabel;
+            ic->setPixmap(icon(sym,"#aebad9").pixmap(QSize(15,15)));
+            ic->setStyleSheet("background:transparent;");
+            auto* lb=new QLabel(text);
+            lb->setStyleSheet("background:transparent;color:#dfe6ff;font-size:12.5px;");
+            rl->addWidget(ic,0);
+            rl->addWidget(lb,1);
+            rl->addWidget(sw,0);
+            pl->addWidget(row);
+        };
+        twoLineBtn=new ToggleSwitch("双行滚动保留上一句",[this]{
             style.twoLine=!style.twoLine;
             if(!style.twoLine) hasPrevious=false;
             refresh();
             state(style.twoLine?"保留上一句定稿":"仅显示当前一句");
             controls.save();
-        },42);
-        twoLineBtn->setCheckable(true);
+        },morePop);
         twoLineBtn->setChecked(style.twoLine);
-        twoLineBtn->setStyleSheet(twoLineBtn->styleSheet()+checkedGlass);
-        throughBtn=tool("","穿透","鼠标穿透（点胶囊或从托盘关闭）",[this]{
-            setClickThrough(!style.clickThrough);
+        addSwitchRow("layers","双行滚动",twoLineBtn);
+
+        throughBtn=new ToggleSwitch("鼠标穿透（点胶囊或从托盘关闭）",[this]{
+            const bool next=!style.clickThrough;
+            if(next) closeMorePop();
+            setClickThrough(next);
             state(style.clickThrough?"已开启鼠标穿透":"已关闭鼠标穿透");
             controls.save();
-        },42);
-        throughBtn->setCheckable(true);
+        },morePop);
         throughBtn->setChecked(style.clickThrough);
-        throughBtn->setStyleSheet(throughBtn->styleSheet()+checkedGlass);
-        sep();
-        dual=tool("","","双语或仅中文",[this]{style.dual=!style.dual;refresh();controls.save();},42);
-        tool("","A−","缩小字号",[this]{fontDelta(-2);},28);
-        sizeBadge=label(bar,{x-1,4,22,32},QString::number(style.px),11,"#b7c3df",true,Qt::AlignCenter);
-        x+=23;
-        tool("","A+","放大字号",[this]{fontDelta(2);},28);
-        tool("opacity","","切换背景深浅",[this]{
-            style.opacity=style.opacity>=95?50:std::min(96,style.opacity+16);
-            update();controls.save();
-        },28);
-        sep();
-        tool("copy","","复制译文",[this]{
+        addSwitchRow("cursor","鼠标穿透",throughBtn);
+
+        // Font size stepper row
+        {
+            auto* row=new QHBoxLayout;
+            row->setContentsMargins(6,4,6,4);
+            row->setSpacing(8);
+            auto* ic=new QLabel;
+            ic->setPixmap(icon("type","#aebad9").pixmap(QSize(15,15)));
+            ic->setStyleSheet("background:transparent;");
+            auto* lb=new QLabel("字号");
+            lb->setStyleSheet("background:transparent;color:#dfe6ff;font-size:12.5px;");
+            auto* shell=new QWidget;
+            shell->setStyleSheet("background:rgba(255,255,255,16);border-radius:13px;");
+            auto* sl=new QHBoxLayout(shell);
+            sl->setContentsMargins(3,2,3,2);
+            sl->setSpacing(2);
+            const QString stepCss="QPushButton{background:rgba(255,255,255,20);color:#eef2ff;border:0;border-radius:11px;font-size:13px;font-weight:600;}QPushButton:hover{background:rgba(255,255,255,38);}";
+            auto* minusBtn=new QPushButton("−");
+            minusBtn->setFixedSize(24,22);minusBtn->setCursor(Qt::PointingHandCursor);minusBtn->setFocusPolicy(Qt::NoFocus);
+            minusBtn->setToolTip("缩小字号");minusBtn->setStyleSheet(stepCss);
+            connect(minusBtn,&QPushButton::clicked,this,[this]{fontDelta(-2);});
+            sizeBadge=new QLabel(QString::number(style.px));
+            sizeBadge->setFixedWidth(26);sizeBadge->setAlignment(Qt::AlignCenter);
+            sizeBadge->setStyleSheet("background:transparent;color:#ffffff;font-size:12px;font-weight:600;");
+            auto* plusBtn=new QPushButton("+");
+            plusBtn->setFixedSize(24,22);plusBtn->setCursor(Qt::PointingHandCursor);plusBtn->setFocusPolicy(Qt::NoFocus);
+            plusBtn->setToolTip("放大字号");plusBtn->setStyleSheet(stepCss);
+            connect(plusBtn,&QPushButton::clicked,this,[this]{fontDelta(2);});
+            sl->addWidget(minusBtn);sl->addWidget(sizeBadge);sl->addWidget(plusBtn);
+            row->addWidget(ic,0);row->addWidget(lb,1);row->addWidget(shell,0);
+            pl->addLayout(row);
+        }
+
+        // Background opacity slider row
+        {
+            auto* row=new QHBoxLayout;
+            row->setContentsMargins(6,4,6,4);
+            row->setSpacing(8);
+            auto* ic=new QLabel;
+            ic->setPixmap(icon("opacity","#aebad9").pixmap(QSize(15,15)));
+            ic->setStyleSheet("background:transparent;");
+            auto* lb=new QLabel("深浅");
+            lb->setStyleSheet("background:transparent;color:#dfe6ff;font-size:12.5px;");
+            opacityVal=new QLabel(QString("%1%").arg(style.opacity));
+            opacityVal->setFixedWidth(30);opacityVal->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
+            opacityVal->setStyleSheet("background:transparent;color:#9eacce;font-size:11px;");
+            opacitySlider=new QSlider(Qt::Horizontal);
+            opacitySlider->setRange(45,96);
+            opacitySlider->setValue(style.opacity);
+            opacitySlider->setFixedWidth(92);
+            opacitySlider->setCursor(Qt::PointingHandCursor);
+            opacitySlider->setToolTip("切换背景深浅");
+            opacitySlider->setStyleSheet(
+                "QSlider{border:0;background:transparent;height:18px;}"
+                "QSlider::groove:horizontal{height:4px;border-radius:2px;background:rgba(255,255,255,36);}"
+                "QSlider::sub-page:horizontal{height:4px;border-radius:2px;background:#746bff;}"
+                "QSlider::handle:horizontal{width:14px;height:14px;margin:-5px 0;border-radius:7px;background:#ffffff;border:1px solid rgba(99,102,241,110);}");
+            connect(opacitySlider,&QSlider::valueChanged,this,[this](int v){
+                style.opacity=v;
+                if(opacityVal) opacityVal->setText(QString("%1%").arg(v));
+                update();
+            });
+            connect(opacitySlider,&QSlider::sliderReleased,this,[this]{controls.save();});
+            row->addWidget(ic,0);row->addWidget(lb,1);row->addWidget(opacityVal,0);row->addWidget(opacitySlider,0);
+            pl->addLayout(row);
+        }
+
+        auto* div=new QWidget;
+        div->setFixedHeight(1);
+        div->setStyleSheet("background:rgba(255,255,255,22);margin:0 4px;");
+        pl->addWidget(div);
+
+        auto* acts=new QHBoxLayout;
+        acts->setSpacing(6);
+        auto addAct=[&](QString sym,QString text,QString tip,Action fn){
+            auto* b=new QPushButton;
+            b->setCursor(Qt::PointingHandCursor);
+            b->setFocusPolicy(Qt::NoFocus);
+            b->setFixedHeight(50);
+            b->setToolTip(tip);
+            b->setAccessibleName(tip);
+            b->setObjectName(tip);
+            b->setStyleSheet(
+                "QPushButton{background:rgba(255,255,255,14);border:1px solid rgba(255,255,255,12);border-radius:10px;}"
+                "QPushButton:hover{background:rgba(255,255,255,28);border-color:rgba(255,255,255,34);}");
+            auto* bl=new QVBoxLayout(b);
+            bl->setContentsMargins(2,6,2,5);
+            bl->setSpacing(3);
+            auto* ic=new QLabel;
+            ic->setPixmap(icon(sym,"#dce4ff").pixmap(QSize(15,15)));
+            ic->setAlignment(Qt::AlignCenter);
+            ic->setAttribute(Qt::WA_TransparentForMouseEvents);
+            ic->setStyleSheet("background:transparent;");
+            auto* lb=new QLabel(text);
+            lb->setAlignment(Qt::AlignCenter);
+            lb->setAttribute(Qt::WA_TransparentForMouseEvents);
+            lb->setStyleSheet("background:transparent;color:#d6def7;font-size:11px;");
+            bl->addWidget(ic);bl->addWidget(lb);
+            connect(b,&QPushButton::clicked,this,[this,fn]{closeMorePop();fn();});
+            acts->addWidget(b,1);
+        };
+        addAct("copy","复制","复制译文",[this]{
             if(!pairs.empty()){QApplication::clipboard()->setText(copyText(pairs));state("已复制译文");}
-        },28);
-        tool("","+词","加入自定义词表",[this]{if(controls.addTerm) controls.addTerm();},36);
-        tool("history","","本次记录",controls.history,28);
-        tool("stop","","停止  Ctrl + F11",controls.stop,28);
-        bar->setFixedSize(x+6,40);
+        });
+        addAct("book_plus","+词表","加入自定义词表",[this]{if(controls.addTerm) controls.addTerm();});
+        addAct("history","历史","本次记录",controls.history);
+        pl->addLayout(acts);
     }else{
         bar->resize(490,38);
         status=label(bar,{14,1,134,36},"正在读取选区",12,"#d7def4");
@@ -578,7 +824,7 @@ Float::Float(bool reader,Style& settings,Controls callbacks):
             else{progressTimer.stop();update();}
         });
         connect(&hideBar,&QTimer::timeout,this,[this]{
-            if(!underMouse()&&!paused && hasText) showBarSmooth(false);
+            if((!morePop || !morePop->isVisible()) && !underMouse() && !paused && hasText) showBarSmooth(false);
         });
         connect(&clearAfter,&QTimer::timeout,this,[this]{
             if(paused)return;
@@ -598,6 +844,7 @@ Float::~Float(){
 }
 void Float::showBarSmooth(bool show){
     if(web){bar->setVisible(show);return;}
+    if(!show && morePop && morePop->isVisible()) return;
     if(!barFade || !barOpacity){bar->setVisible(show);return;}
     barFade->stop();
     if(show){
@@ -612,6 +859,49 @@ void Float::showBarSmooth(bool show){
         barFade->setEndValue(0.0);
         barFade->start();
     }
+}
+void Float::refreshFinalChip(){
+    if(!finalBtn) return;
+    finalBtn->setIcon(dotIcon(finalBtn->isChecked()));
+}
+void Float::positionMorePop(){
+    if(!morePop || !moreBtn) return;
+    const QPoint anchor=moreBtn->mapToGlobal(QPoint(moreBtn->width(),0));
+    auto* scr=QGuiApplication::screenAt(anchor);
+    if(!scr) scr=QGuiApplication::primaryScreen();
+    const QRect space=scr->availableGeometry();
+    int px=anchor.x()-morePop->width()+28;
+    int py=anchor.y()-morePop->height()-10;
+    if(py<space.top()+8) py=moreBtn->mapToGlobal(QPoint(0,moreBtn->height())).y()+10;
+    px=std::clamp(px,space.left()+8,space.right()-morePop->width()-8);
+    py=std::clamp(py,space.top()+8,space.bottom()-morePop->height()-8);
+    morePop->move(px,py);
+}
+void Float::toggleMorePop(){
+    if(!morePop) return;
+    if(morePop->isVisible()){
+        closeMorePop();
+        return;
+    }
+    hideBar.stop();
+    showBarSmooth(true);
+    if(opacitySlider && opacityVal){
+        opacitySlider->blockSignals(true);
+        opacitySlider->setValue(style.opacity);
+        opacitySlider->blockSignals(false);
+        opacityVal->setText(QString("%1%").arg(style.opacity));
+    }
+    if(sizeBadge) sizeBadge->setText(QString::number(style.px));
+    if(twoLineBtn) twoLineBtn->setChecked(style.twoLine);
+    if(throughBtn) throughBtn->setChecked(style.clickThrough);
+    positionMorePop();
+    morePop->show();
+    morePop->raise();
+    if(moreBtn) moreBtn->setChecked(true);
+}
+void Float::closeMorePop(){
+    if(morePop && morePop->isVisible()) morePop->hide();
+    if(moreBtn) moreBtn->setChecked(false);
 }
 void Float::setScanning(bool active){
     scanning=active;
@@ -657,6 +947,7 @@ void Float::setClickThrough(bool enabled){
     SetWindowLongPtrW(hwnd,GWL_EXSTYLE,ex);
     // Independent clickable rescue chip so click-through is never a one-way trap.
     if(enabled){
+        closeMorePop();
         if(!rescue) rescue=new RescueChip([this]{setClickThrough(false);state("已关闭鼠标穿透");controls.save();});
         if(isVisible()) rescue->placeNear(frameGeometry());
     }else if(rescue){
@@ -664,9 +955,15 @@ void Float::setClickThrough(bool enabled){
     }
 }
 void Float::syncToggles(){
-    if(finalBtn) finalBtn->setChecked(style.finalOnly);
+    if(finalBtn){finalBtn->setChecked(style.finalOnly);refreshFinalChip();}
     if(twoLineBtn) twoLineBtn->setChecked(style.twoLine);
     if(throughBtn) throughBtn->setChecked(style.clickThrough);
+    if(opacitySlider && opacityVal){
+        opacitySlider->blockSignals(true);
+        opacitySlider->setValue(style.opacity);
+        opacitySlider->blockSignals(false);
+        opacityVal->setText(QString("%1%").arg(style.opacity));
+    }
     if(!web) setClickThrough(style.clickThrough);
     if(!style.twoLine) hasPrevious=false;
     if(style.finalOnly && provisional){pairs.clear();hasText=false;provisional=false;holdTargetMs=0;holdTimer.stop();}
@@ -868,7 +1165,7 @@ void Float::fontDelta(int delta){
     refresh(); controls.save();
 }
 void Float::arrange(){
-    bar->move((width()-bar->width())/2,web?5:height()-42);
+    bar->move((width()-bar->width())/2,web?5:height()-44);
     if(web){
         browser->setGeometry(16,52,width()-30,height()-66);
         findChild<QSizeGrip*>("grip")->move(width()-22,height()-22);
@@ -921,12 +1218,12 @@ void Float::refresh(){
     prevZhLines=(hasText && style.twoLine && hasPrevious)?captionLines(previousFinal.zh,font,column):QStringList{};
     prevEnLines.clear();
 
-    const int available=std::max(zhFont.height()+enFont.height(),screen()->availableGeometry().height()-84);
+    const int available=std::max(zhFont.height()+enFont.height(),screen()->availableGeometry().height()-92);
     const int zhHeight=zhFont.height(),enHeight=enFont.height(),prevHeight=prevZhFont.height();
-    // Reserve space for current Chinese and English first; keep up to 2 compact lines for previous final.
-    const int enReserve=std::min(int(enLines.size())*enHeight,available/3);
+    // Reserve space for current Chinese and English first (including 6px gap); keep up to 2 compact lines for previous final.
+    const int enReserve=std::min(int(enLines.size())*enHeight+6,available/3);
     limitCaption(zhLines,std::max(1,(available-enReserve)/zhHeight),zhFont,column);
-    limitCaption(enLines,std::max(1,(available-int(zhLines.size())*zhHeight)/enHeight),enFont,column);
+    limitCaption(enLines,std::max(1,(available-int(zhLines.size())*zhHeight-6)/enHeight),enFont,column);
     const int currHeight=int(zhLines.size())*zhHeight+int(enLines.size())*enHeight+(enLines.empty()?0:6);
     if(!prevZhLines.empty()){
         const int roomForPrev=available-currHeight-14;
@@ -942,7 +1239,7 @@ void Float::refresh(){
     const int prevBlock=prevZhLines.empty()?0:int(prevZhLines.size())*prevHeight+12;
     int w=std::min(width(),std::max(180,widest+58));
     int h=prevBlock+currHeight+36;
-    int target=hasText?h+50:44;
+    int target=hasText?h+52:44;
     if(height()!=target) {
         auto bottom=geometry().bottom();
         resize(width(),target);
@@ -1065,12 +1362,12 @@ void Float::mouseReleaseEvent(QMouseEvent* e){
     if(dragging && !web){
         dragging=false;
         style.hasSavedPos=true;
-        style.savedPos=QPoint(x(),geometry().bottom()-41);
+        style.savedPos=QPoint(x(),geometry().bottom()-43);
         controls.save();
     }
 }
 void Float::wheelEvent(QWheelEvent* e){if(!web)fontDelta(e->angleDelta().y()>0?2:-2);}
 void Float::enterEvent(QEnterEvent*){hideBar.stop();showBarSmooth(true);}
-void Float::leaveEvent(QEvent*){if(!web)hideBar.start(600);}
-void Float::closeEvent(QCloseEvent* e){e->ignore();controls.stop();}
+void Float::leaveEvent(QEvent*){if(!web && (!morePop || !morePop->isVisible()))hideBar.start(600);}
+void Float::closeEvent(QCloseEvent* e){closeMorePop();e->ignore();controls.stop();}
 }
