@@ -6,6 +6,7 @@
 #include <QFileDialog>
 #include <QFile>
 #include <QFileInfo>
+#include <QGridLayout>
 #include <QKeySequenceEdit>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -14,6 +15,8 @@
 #include <QProgressBar>
 #include <QRegularExpression>
 #include <QSlider>
+#include <QStackedWidget>
+#include <QStorageInfo>
 #include <QStyle>
 #include <QTextStream>
 #include <QStandardPaths>
@@ -109,6 +112,79 @@ protected:
             windowHandle()->startSystemMove();
     }
 };
+class StyledCombo:public QComboBox {
+    bool dark=false;
+public:
+    explicit StyledCombo(bool dk=false,QWidget* parent=nullptr):QComboBox(parent),dark(dk){
+        setCursor(Qt::PointingHandCursor);
+    }
+protected:
+    void paintEvent(QPaintEvent* e) override {
+        QComboBox::paintEvent(e);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QString col=isEnabled()?(dark?"#9fb0d6":"#5b6887"):(dark?"#4d597c":"#a3adc4");
+        icon("down",col).paint(&p,QRect(width()-24,(height()-14)/2,14,14));
+    }
+};
+class RoundedDialog:public QDialog {
+    bool dark=false;
+public:
+    explicit RoundedDialog(QWidget* parent,bool dk,const QString& title):QDialog(parent,Qt::Dialog|Qt::FramelessWindowHint),dark(dk){
+        setAttribute(Qt::WA_TranslucentBackground);
+        setWindowTitle(title);
+    }
+    QHBoxLayout* makeHeader(const QString& title,const QString& subtitle={}){
+        auto* row=new QHBoxLayout;
+        row->setContentsMargins(0,0,0,4);
+        auto* ic=new QLabel;
+        ic->setPixmap(QIcon("assets/logo.png").pixmap(QSize(22,22)));
+        ic->setStyleSheet("border:0;background:transparent;");
+        auto* ttl=new QLabel(title);
+        ttl->setStyleSheet(QString("border:0;background:transparent;font-size:15px;font-weight:700;color:%1;").arg(dark?"#edf1ff":"#192847"));
+        row->addWidget(ic);
+        row->addWidget(ttl);
+        if(!subtitle.isEmpty()){
+            auto* sub=new QLabel(subtitle);
+            sub->setStyleSheet(QString("border:0;background:transparent;font-size:11.5px;color:%1;").arg(dark?"#8e9cbe":"#6f7d9b"));
+            row->addWidget(sub);
+        }
+        row->addStretch();
+        auto* closeBtn=new QPushButton;
+        closeBtn->setObjectName("dlgClose");
+        closeBtn->setFixedSize(28,28);
+        closeBtn->setCursor(Qt::PointingHandCursor);
+        closeBtn->setIcon(icon("close",dark?"#b8c5e6":"#56658a"));
+        closeBtn->setIconSize({15,15});
+        closeBtn->setStyleSheet(QString("QPushButton#dlgClose{background:transparent;border:0;border-radius:7px;}QPushButton#dlgClose:hover{background:%1;}").arg(dark?"#283157":"#e7eaf7"));
+        connect(closeBtn,&QPushButton::clicked,this,&QDialog::reject);
+        row->addWidget(closeBtn);
+        return row;
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        QLinearGradient bg(0,0,width(),height());
+        if(dark){
+            bg.setColorAt(0,QColor("#11162b"));
+            bg.setColorAt(1,QColor("#161d37"));
+            p.setBrush(bg);
+            p.setPen(QColor("#2f3961"));
+        }else{
+            bg.setColorAt(0,QColor("#f5f6fe"));
+            bg.setColorAt(1,QColor("#fafbff"));
+            p.setBrush(bg);
+            p.setPen(QColor("#d5dcf2"));
+        }
+        p.drawRoundedRect(QRectF(.5,.5,width()-1,height()-1),16,16);
+    }
+    void mousePressEvent(QMouseEvent* e) override {
+        if(e->button()==Qt::LeftButton && e->pos().y()<48 && windowHandle())
+            windowHandle()->startSystemMove();
+        QDialog::mousePressEvent(e);
+    }
+};
 QString formatModelDisplay(const QString& pathOrName){
     // Use completeBaseName() so "qwen2.5-3b-..." is NOT truncated at the first dot!
     const QString stem=QFileInfo(pathOrName).completeBaseName();
@@ -144,31 +220,77 @@ void Panel::updateCharCount(){
 }
 QString Panel::dialogStyleSheet() const {
     if(darkMode){
-        return "QDialog{background:#12172c;color:#e6ecff;}QLabel{color:#dce4ff;}QComboBox,QLineEdit,QKeySequenceEdit,QPlainTextEdit{background:#1b2240;color:#eef2ff;border:1px solid #303963;border-radius:8px;padding:6px 9px;font-size:13px;}QCheckBox{font-size:12.5px;color:#dce4ff;}QPushButton{background:#6558f5;color:white;border:0;border-radius:8px;padding:7px 14px;font-size:13px;font-weight:600;}QPushButton#sec,QPushButton#cancel{background:#252d50;color:#d0daf5;}QProgressBar{border:1px solid #303963;border-radius:6px;background:#181f3a;color:#eef2ff;text-align:center;height:18px;}QProgressBar::chunk{background:#6e62ff;border-radius:5px;}";
+        return "QDialog{background:transparent;color:#e6ecff;}"
+               "QLabel{background:transparent;border:0;color:#dce4ff;}"
+               "QComboBox,QLineEdit,QKeySequenceEdit,QPlainTextEdit{background:#1b2240;color:#eef2ff;border:1px solid #303963;border-radius:8px;padding:6px 10px;font-size:13px;}"
+               "QComboBox{padding-right:28px;}"
+               "QComboBox:hover,QLineEdit:hover,QKeySequenceEdit:hover{border-color:#445187;}"
+               "QComboBox:focus,QLineEdit:focus,QPlainTextEdit:focus,QKeySequenceEdit:focus{border-color:#8077ff;}"
+               "QComboBox:disabled,QLineEdit:disabled{background:#151b32;color:#5f6d91;border-color:#242c4c;}"
+               "QComboBox::drop-down{border:none;width:26px;background:transparent;}"
+               "QComboBox::down-arrow{width:0;height:0;}"
+               "QComboBox QAbstractItemView{selection-background-color:#5f55ea;selection-color:white;background:#1c223f;color:#e6ecff;border:1px solid #343f6e;outline:0;}"
+               "QCheckBox{font-size:12.5px;color:#d6def7;spacing:8px;background:transparent;}"
+               "QCheckBox::indicator{width:16px;height:16px;border-radius:5px;border:1.5px solid #495787;background:#1b2240;}"
+               "QCheckBox::indicator:hover{border-color:#8880ff;}"
+               "QCheckBox::indicator:checked{background:#6558f5;border-color:#7d72ff;image:url(assets/check.svg);}"
+               "QPushButton{background:#6558f5;color:white;border:0;border-radius:8px;padding:7px 14px;font-size:12.5px;font-weight:600;}"
+               "QPushButton:hover{background:#7367fa;}"
+               "QPushButton:disabled{background:#242b4d;color:#627094;}"
+               "QPushButton#sec,QPushButton#cancel{background:#252d50;color:#d0daf5;border:1px solid #323c69;}"
+               "QPushButton#sec:hover,QPushButton#cancel:hover{background:#2e3761;}"
+               "QPushButton#installedBtn{background:#122e2b;color:#6ee7b7;border:1px solid #205751;}"
+               "QPushButton#installedBtn:hover{background:#173b37;}"
+               "QProgressBar{border:1px solid #303963;border-radius:7px;background:#181f3a;color:#eef2ff;text-align:center;height:18px;font-size:11px;}"
+               "QProgressBar::chunk{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #6558f5,stop:1 #14b8a6);border-radius:6px;}";
     }
-    return "QDialog{background:#f5f6fe;color:#1d2a49;}QComboBox,QLineEdit,QKeySequenceEdit,QPlainTextEdit{background:white;border:1px solid #d7ddf0;border-radius:8px;padding:6px 9px;font-size:13px;}QCheckBox{font-size:12.5px;color:#1d2a49;}QPushButton{background:#594df1;color:white;border:0;border-radius:8px;padding:7px 14px;font-size:13px;font-weight:600;}QPushButton#sec,QPushButton#cancel{background:#e7eaf7;color:#39486b;}QProgressBar{border:1px solid #d5dcf2;border-radius:6px;background:white;text-align:center;height:18px;}QProgressBar::chunk{background:#594df1;border-radius:5px;}";
+    return "QDialog{background:transparent;color:#1d2a49;}"
+           "QLabel{background:transparent;border:0;color:#1d2a49;}"
+           "QComboBox,QLineEdit,QKeySequenceEdit,QPlainTextEdit{background:white;color:#1d2a49;border:1px solid #d7ddf0;border-radius:8px;padding:6px 10px;font-size:13px;}"
+           "QComboBox{padding-right:28px;}"
+           "QComboBox:hover,QLineEdit:hover,QKeySequenceEdit:hover{border-color:#bec8e8;}"
+           "QComboBox:focus,QLineEdit:focus,QPlainTextEdit:focus,QKeySequenceEdit:focus{border-color:#6f64f2;}"
+           "QComboBox:disabled,QLineEdit:disabled{background:#eef1f9;color:#93a0bd;border-color:#e2e7f4;}"
+           "QComboBox::drop-down{border:none;width:26px;background:transparent;}"
+           "QComboBox::down-arrow{width:0;height:0;}"
+           "QComboBox QAbstractItemView{selection-background-color:#5a51e1;selection-color:white;background:white;color:#243054;border:1px solid #d5dcf2;outline:0;}"
+           "QCheckBox{font-size:12.5px;color:#2a3759;spacing:8px;background:transparent;}"
+           "QCheckBox::indicator{width:16px;height:16px;border-radius:5px;border:1.5px solid #c3cce6;background:white;}"
+           "QCheckBox::indicator:hover{border-color:#6a5ef0;}"
+           "QCheckBox::indicator:checked{background:#594df1;border-color:#594df1;image:url(assets/check.svg);}"
+           "QPushButton{background:#594df1;color:white;border:0;border-radius:8px;padding:7px 14px;font-size:12.5px;font-weight:600;}"
+           "QPushButton:hover{background:#4c41dc;}"
+           "QPushButton:disabled{background:#e7ebf7;color:#9aa7c4;}"
+           "QPushButton#sec,QPushButton#cancel{background:#e9ecf8;color:#39486b;border:1px solid #dbe0f2;}"
+           "QPushButton#sec:hover,QPushButton#cancel:hover{background:#dfe4f4;}"
+           "QPushButton#installedBtn{background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;}"
+           "QPushButton#installedBtn:hover{background:#d1fae5;}"
+           "QProgressBar{border:1px solid #d5dcf2;border-radius:7px;background:white;color:#1d2a49;text-align:center;height:18px;font-size:11px;}"
+           "QProgressBar::chunk{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #594df1,stop:1 #14b8a6);border-radius:6px;}";
 }
 void Panel::openOpacityPopup(){
     if(!opacityBtn) return;
     auto* pop=new QWidget(nullptr,Qt::Popup|Qt::FramelessWindowHint);
+    pop->setObjectName("opacityPop");
     pop->setAttribute(Qt::WA_DeleteOnClose);
-    pop->setFixedSize(216,66);
+    pop->setFixedSize(222,68);
+    // Scoped #opacityPop selector prevents border/background leaking onto QSlider!
     pop->setStyleSheet(darkMode
-        ?"QWidget{background:#1b2240;border:1px solid #394473;border-radius:12px;color:#e6ecff;}"
-        :"QWidget{background:#ffffff;border:1px solid #d6dcef;border-radius:12px;color:#192847;}");
+        ?"#opacityPop{background:#1b2240;border:1px solid #394473;border-radius:12px;}"
+        :"#opacityPop{background:#ffffff;border:1px solid #d6dcef;border-radius:12px;}");
     auto* lay=new QVBoxLayout(pop);
-    lay->setContentsMargins(12,8,12,8);
-    lay->setSpacing(4);
+    lay->setContentsMargins(13,9,13,9);
+    lay->setSpacing(5);
     auto* top=new QHBoxLayout;
     auto* ttl=new QLabel("字幕背景不透明度");
-    ttl->setStyleSheet("border:0;background:transparent;font-size:11.5px;font-weight:600;");
+    ttl->setStyleSheet(QString("border:0;background:transparent;font-size:11.5px;font-weight:600;color:%1;").arg(darkMode?"#dce4ff":"#192847"));
     auto* val=new QLabel(QString("%1%").arg(styles[0].opacity));
     val->setStyleSheet(QString("border:0;background:transparent;font-size:12px;font-weight:700;color:%1;").arg(darkMode?"#a8a0ff":"#594df1"));
     top->addWidget(ttl);top->addStretch();top->addWidget(val);
     auto* slider=new QSlider(Qt::Horizontal);
     slider->setRange(45,100);
     slider->setValue(styles[0].opacity);
-    slider->setStyleSheet(QString("QSlider::groove:horizontal{height:5px;border-radius:3px;background:%1;}QSlider::sub-page:horizontal{background:%2;border-radius:3px;}QSlider::handle:horizontal{width:14px;height:14px;margin:-5px 0;border-radius:7px;background:white;border:2px solid %2;}")
+    slider->setStyleSheet(QString("QSlider{border:0;background:transparent;}QSlider::groove:horizontal{height:5px;border-radius:3px;background:%1;border:0;}QSlider::sub-page:horizontal{background:%2;border-radius:3px;border:0;}QSlider::handle:horizontal{width:14px;height:14px;margin:-5px 0;border-radius:7px;background:white;border:2px solid %2;}")
         .arg(darkMode?"#2d365c":"#e5e9f6",darkMode?"#8b80ff":"#594df1"));
     connect(slider,&QSlider::valueChanged,pop,[this,val](int v){
         styles[0].opacity=v;
@@ -500,16 +622,19 @@ void Panel::openDownloader(){
          "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d",false,2007}
     };
 
-    QDialog dlg(this);
-    dlg.setWindowTitle("译伴 · 组件下载（支持断点续传与 SHA-256 校验）");
-    dlg.setStyleSheet(dialogStyleSheet());
-    dlg.resize(560,360);
-    auto* lay=new QVBoxLayout(&dlg);
     const QString appDir=QCoreApplication::applicationDirPath();
-    auto* status=new QLabel("选择要下载的可选组件；所有文件下载后均自动校验 SHA-256。\n注：使用本地大模型需同时具备 llm\\llama-server.exe 运行库。");
+    const double freeGb=QStorageInfo(appDir).bytesAvailable()/1073741824.0;
+    RoundedDialog dlg(this,darkMode,"译伴 · 组件下载");
+    dlg.setStyleSheet(dialogStyleSheet());
+    dlg.resize(560,400);
+    auto* lay=new QVBoxLayout(&dlg);
+    lay->setContentsMargins(18,14,18,16);
+    lay->setSpacing(10);
+    lay->addLayout(dlg.makeHeader("组件下载",QString("断点续传 · SHA-256 校验 · 可用空间 %1 GB").arg(freeGb,0,'f',1)));
+
+    auto* status=new QLabel("选择要下载的可选组件；使用本地大模型需同时具备 llm\\llama-server.exe 运行库。");
     status->setWordWrap(true);
-    status->setStyleSheet("font-size:12px;color:#52607d;");
-    lay->addWidget(status);
+    status->setStyleSheet(QString("font-size:12px;color:%1;").arg(darkMode?"#93a1c4":"#5c6a88"));
 
     auto* bar=new QProgressBar;
     bar->setRange(0,100);bar->setValue(0);
@@ -532,15 +657,24 @@ void Panel::openDownloader(){
     });
 
     for(const auto& pk:packs){
+        // Scoped #packCard selector prevents background/border leaking onto child QPushButton!
         auto* card=new QWidget;
-        card->setStyleSheet(darkMode?"background:#1b2240;border:1px solid #2e3761;border-radius:10px;":"background:white;border:1px solid #dfe4f4;border-radius:10px;");
+        card->setObjectName("packCard");
+        card->setStyleSheet(darkMode
+            ?"#packCard{background:#1b2240;border:1px solid #2f3961;border-radius:12px;}"
+            :"#packCard{background:#ffffff;border:1px solid #dfe4f4;border-radius:12px;}");
         auto* hl=new QHBoxLayout(card);
-        hl->setContentsMargins(12,9,12,9);
+        hl->setContentsMargins(14,11,14,11);
+        hl->setSpacing(12);
         const QString fullDst=appDir+"/"+pk.destRel;
         const bool installed=pk.isCudaWheel?QFileInfo::exists(appDir+"/cuda/cublas64_12.dll"):QFileInfo::exists(fullDst);
-        auto* info=new QLabel(QString("<b>%1</b> · ~%2 MB<br/><span style='color:#64748b;font-size:11.5px;'>%3</span>").arg(pk.title).arg(pk.approxMb).arg(pk.desc));
-        info->setStyleSheet("border:0;background:transparent;");
-        auto* btn=new QPushButton(installed?"已安装 · 重下":"下载");
+        auto* info=new QLabel(QString("<div style='font-size:13.5px;font-weight:700;color:%4;'>%1 <span style='font-weight:400;font-size:12px;color:%5;'>· ~%2 MB</span></div><div style='color:%5;font-size:11.5px;margin-top:2px;'>%3</div>")
+            .arg(pk.title).arg(pk.approxMb).arg(pk.desc,darkMode?"#edf1ff":"#192847",darkMode?"#93a1c4":"#64748b"));
+        info->setTextFormat(Qt::RichText);
+        auto* btn=new QPushButton(installed?"✓ 已安装 · 重下":"下载");
+        btn->setObjectName(installed?"installedBtn":"dlBtn");
+        btn->setMinimumWidth(104);
+        btn->setCursor(Qt::PointingHandCursor);
         dlBtns.push_back(btn);
         hl->addWidget(info,1);
         hl->addWidget(btn);
@@ -636,9 +770,11 @@ void Panel::openDownloader(){
                     QFile::remove(fullDst);
                 }
                 bar->setValue(100);
-                btn->setText("已安装 · 重下");
+                btn->setText("✓ 已安装 · 重下");
+                btn->setObjectName("installedBtn");
+                btn->style()->unpolish(btn);btn->style()->polish(btn);
                 setBusy(false);
-                status->setText("✅ "+pk.title+" 安装完成并校验通过！");
+                status->setText(pk.title+" 安装完成并校验通过。");
                 refreshDevHint();
             });
         });
@@ -652,64 +788,169 @@ void Panel::openDownloader(){
     if(activeReply) activeReply->abort();
 }
 void Panel::openSettings(){
-    QDialog dlg(this);
-    dlg.setWindowTitle("译伴 · 引擎、热键与加速设置");
+    RoundedDialog dlg(this,darkMode,"译伴 · 引擎、热键与加速设置");
     dlg.setStyleSheet(dialogStyleSheet());
-    dlg.resize(560,620);
+    dlg.resize(540,440);
     auto* lay=new QVBoxLayout(&dlg);
-    auto* form=new QFormLayout;
-    form->setSpacing(9);
+    lay->setContentsMargins(18,14,18,16);
+    lay->setSpacing(12);
+    lay->addLayout(dlg.makeHeader("引擎与偏好设置","2.6.2"));
 
-    auto* modeBox=new QComboBox;
+    // Segmented 3-tab bar keeping the dialog crisp and compact (~440px instead of 643px).
+    auto* tabShell=new QWidget;
+    tabShell->setObjectName("dlgTabShell");
+    tabShell->setStyleSheet(darkMode
+        ?"#dlgTabShell{background:#1b2240;border:1px solid #2e3761;border-radius:10px;}"
+        :"#dlgTabShell{background:#ebeef7;border:1px solid #dfe4f3;border-radius:10px;}");
+    auto* tabRow=new QHBoxLayout(tabShell);
+    tabRow->setContentsMargins(4,4,4,4);
+    tabRow->setSpacing(4);
+    auto* stack=new QStackedWidget;
+    QPushButton* tabBtns[3]{};
+    const char* tabNames[3]={"引擎与模型","全局快捷键","API 与插件"};
+    auto setTab=[&](int idx){
+        stack->setCurrentIndex(idx);
+        for(int i=0;i<3;++i){
+            const bool on=(i==idx);
+            tabBtns[i]->setStyleSheet(on
+                ?(darkMode?"QPushButton{background:#2d3461;color:#e5e1ff;border:1px solid #495291;border-radius:7px;padding:6px;font-weight:700;}"
+                          :"QPushButton{background:white;color:#594df1;border:1px solid #dcd9f8;border-radius:7px;padding:6px;font-weight:700;}")
+                :(darkMode?"QPushButton{background:transparent;color:#93a1c4;border:0;border-radius:7px;padding:6px;font-weight:500;}QPushButton:hover{color:#dce4ff;}"
+                          :"QPushButton{background:transparent;color:#5c6a88;border:0;border-radius:7px;padding:6px;font-weight:500;}QPushButton:hover{color:#253352;}"));
+        }
+    };
+    for(int i=0;i<3;++i){
+        tabBtns[i]=new QPushButton(tabNames[i]);
+        tabBtns[i]->setCursor(Qt::PointingHandCursor);
+        connect(tabBtns[i],&QPushButton::clicked,&dlg,[&,i]{setTab(i);});
+        tabRow->addWidget(tabBtns[i],1);
+    }
+    lay->addWidget(tabShell);
+
+    // ---- Tab 0: 引擎与模型 ----
+    auto* pgEngine=new QWidget;
+    auto* ef=new QFormLayout(pgEngine);
+    ef->setContentsMargins(4,6,4,4);
+    ef->setSpacing(11);
+    auto* modeBox=new StyledCombo(darkMode);
     modeBox->addItem("自动切换（有字幕网页 0 延迟直读，无字幕自动切音频）","auto");
     modeBox->addItem("仅音频流式（只听声音翻译，不使用插件）","audio");
     modeBox->addItem("仅网页字幕（需装插件，不打开音频采集）","web");
     const auto curEm=engineMode.load(std::memory_order_relaxed);
     modeBox->setCurrentIndex(curEm==EngineMode::AudioOnly?1:(curEm==EngineMode::WebOnly?2:0));
-    form->addRow("字幕来源",modeBox);
+    ef->addRow("字幕来源",modeBox);
 
-    auto* accelBox=new QComboBox;
+    auto* accelBox=new StyledCombo(darkMode);
     accelBox->addItem("自动（优先 NVIDIA GPU，不可用自动回退 CPU）","auto");
     accelBox->addItem("仅 CPU（兼容模式）","cpu");
     accelBox->setCurrentIndex(accelMode.load(std::memory_order_relaxed)==AccelMode::CpuOnly?1:0);
-    form->addRow("硬件加速",accelBox);
+    ef->addRow("硬件加速",accelBox);
 
     const bool hasCuda=Engine::cudaReady();
     const bool llmReady=localLlm.isReady();
-    QString statusMsg=hasCuda?"✅ 已检测到 NVIDIA GPU 且 CUDA cuBLAS 就绪":"ℹ️ 未检测到 CUDA 运行库，当前使用 CPU（INT8）";
-    if(LocalLlmServer::available()){
-        statusMsg+=llmReady?" · 本地大模型已就绪":(localLlm.isRunning()?" · 本地大模型加载中":" · 本地大模型未启动");
-    }
+    const bool llmAvail=LocalLlmServer::available();
+    const QString dotCol=hasCuda?(llmReady?"#10b981":"#f59e0b"):"#64748b";
+    QString statusMsg=hasCuda?"NVIDIA GPU CUDA cuBLAS 就绪":"未检测到 CUDA 运行库，使用 CPU (INT8)";
+    if(llmAvail) statusMsg+=llmReady?" · 本地大模型已就绪":(localLlm.isRunning()?" · 本地大模型加载中":" · 本地大模型未启动");
+    auto* gpuCard=new QWidget;
+    gpuCard->setObjectName("statusBanner");
+    gpuCard->setStyleSheet(QString("#statusBanner{background:%1;border:1px solid %2;border-radius:9px;}")
+        .arg(hasCuda?(darkMode?"#112c2b":"#ecfdf5"):(darkMode?"#1e2542":"#f1f5f9"),
+             hasCuda?(darkMode?"#1e5652":"#bbf7d0"):(darkMode?"#323c66":"#e2e8f0")));
+    auto* glay=new QHBoxLayout(gpuCard);
+    glay->setContentsMargins(10,7,10,7);
+    auto* dotLbl=new QLabel("●");
+    dotLbl->setStyleSheet(QString("color:%1;font-size:11px;border:0;background:transparent;").arg(dotCol));
     auto* gpuInfo=new QLabel(statusMsg);
     gpuInfo->setWordWrap(true);
-    gpuInfo->setStyleSheet(QString("font-size:12px;color:%1;").arg(hasCuda?"#0f766e":"#64748b"));
-    form->addRow("运行状态",gpuInfo);
+    gpuInfo->setStyleSheet(QString("font-size:12px;font-weight:600;color:%1;border:0;background:transparent;")
+        .arg(hasCuda?(darkMode?"#6ee7b7":"#047857"):(darkMode?"#cbd5f2":"#475569")));
+    glay->addWidget(dotLbl);
+    glay->addWidget(gpuInfo,1);
+    ef->addRow("运行状态",gpuCard);
 
-    auto* transBox=new QComboBox;
-    const bool llmAvail=LocalLlmServer::available();
+    auto* transBox=new StyledCombo(darkMode);
     transBox->addItem(llmAvail?"本地大模型 Qwen2.5（地道口语，100% 离线，推荐）":"本地大模型（未检测到 llm 目录）","local_llm");
     transBox->addItem("本地轻量 Argos（低内存，100% 离线）","argos");
     transBox->addItem("自定义 OpenAI 兼容 API（可选）","custom");
     const auto curTk=translatorKind.load(std::memory_order_relaxed);
     transBox->setCurrentIndex(curTk==TranslatorKind::CustomApi?2:(curTk==TranslatorKind::LocalArgos?1:0));
-    form->addRow("译文引擎",transBox);
+    ef->addRow("译文引擎",transBox);
 
-    auto* llmModelBox=new QComboBox;
+    auto* llmRow=new QHBoxLayout;
+    llmRow->setSpacing(8);
+    auto* llmModelBox=new StyledCombo(darkMode);
     const QStringList models=LocalLlmServer::availableModels();
     if(models.isEmpty()){
         llmModelBox->addItem("未检测到 .gguf 模型",QString());
         llmModelBox->setEnabled(false);
     }else{
-        for(const auto& m:models) llmModelBox->addItem(m,m);
+        for(const auto& m:models){
+            const QString pretty=formatModelDisplay(m);
+            const QFileInfo fi(LocalLlmServer::findModel(m));
+            const QString labelText=fi.exists()?QString("%1  (%2 GB)").arg(pretty).arg(fi.size()/1073741824.0,0,'f',1):pretty;
+            llmModelBox->addItem(labelText,m);
+        }
         int idx=llmModelBox->findData(preferredLlmModel);
         if(idx>=0) llmModelBox->setCurrentIndex(idx);
     }
-    form->addRow("本地模型档位",llmModelBox);
+    auto* dlInline=new QPushButton("下载组件");dlInline->setObjectName("sec");
+    dlInline->setCursor(Qt::PointingHandCursor);
+    connect(dlInline,&QPushButton::clicked,&dlg,[this]{openDownloader();});
+    llmRow->addWidget(llmModelBox,1);
+    llmRow->addWidget(dlInline);
+    ef->addRow("模型档位",llmRow);
 
     auto* llmTextCheck=new QCheckBox("文本翻译与网页框选 OCR 也使用本地大模型润色（更自然，稍慢）");
     llmTextCheck->setChecked(llmForText.load(std::memory_order_relaxed));
-    form->addRow(QString(),llmTextCheck);
+    ef->addRow(QString(),llmTextCheck);
+    stack->addWidget(pgEngine);
 
+    // ---- Tab 1: 全局快捷键 (2×2 compact grid) ----
+    auto* pgKeys=new QWidget;
+    auto* kv=new QVBoxLayout(pgKeys);
+    kv->setContentsMargins(4,10,4,4);
+    kv->setSpacing(12);
+    auto* kgrid=new QGridLayout;
+    kgrid->setHorizontalSpacing(14);
+    kgrid->setVerticalSpacing(12);
+    QKeySequenceEdit* hkEdits[4]{};
+    const char* hkLabels[4]={"视频翻译","框选区域","暂停 / 继续","停止并返回"};
+    const char* hkDef[4]={"Ctrl+F8","Ctrl+F9","Ctrl+F10","Ctrl+F11"};
+    for(int k=0;k<4;++k){
+        auto* cell=new QVBoxLayout;
+        cell->setSpacing(4);
+        auto* lbl=new QLabel(hkLabels[k]);
+        lbl->setStyleSheet(QString("font-size:12px;font-weight:600;color:%1;").arg(darkMode?"#a8b6d9":"#4d5c7d"));
+        hkEdits[k]=new QKeySequenceEdit(QKeySequence::fromString(hotkeySeqs[k],QKeySequence::PortableText));
+        hkEdits[k]->setClearButtonEnabled(true);
+        cell->addWidget(lbl);
+        cell->addWidget(hkEdits[k]);
+        kgrid->addLayout(cell,k/2,k%2);
+    }
+    kv->addLayout(kgrid);
+    auto* kfoot=new QHBoxLayout;
+    auto* ktip=new QLabel("点击输入框直接按下新组合键即可修改（冲突会在托盘提示）。");
+    ktip->setWordWrap(true);
+    ktip->setStyleSheet(QString("font-size:11.5px;color:%1;").arg(darkMode?"#8e9cbe":"#6f7d9b"));
+    auto* resetKeys=new QPushButton("恢复默认");resetKeys->setObjectName("sec");
+    resetKeys->setCursor(Qt::PointingHandCursor);
+    connect(resetKeys,&QPushButton::clicked,&dlg,[&]{
+        for(int k=0;k<4;++k) hkEdits[k]->setKeySequence(QKeySequence::fromString(hkDef[k],QKeySequence::PortableText));
+    });
+    kfoot->addWidget(ktip,1);
+    kfoot->addWidget(resetKeys);
+    kv->addLayout(kfoot);
+    kv->addStretch();
+    stack->addWidget(pgKeys);
+
+    // ---- Tab 2: API 与浏览器插件 ----
+    auto* pgApi=new QWidget;
+    auto* av=new QVBoxLayout(pgApi);
+    av->setContentsMargins(4,6,4,4);
+    av->setSpacing(11);
+    auto* af=new QFormLayout;
+    af->setSpacing(9);
     OnlineConfig snapCfg;
     {std::lock_guard g(cfgLock);snapCfg=onlineCfg;}
     auto* urlEdit=new QLineEdit(snapCfg.baseUrl);
@@ -720,41 +961,55 @@ void Panel::openSettings(){
     keyEdit->setPlaceholderText("仅自定义 API 需要填写（DPAPI 加密）");
     auto* modelEdit=new QLineEdit(snapCfg.model);
     modelEdit->setPlaceholderText("deepseek-chat");
-    form->addRow("API 地址",urlEdit);
-    form->addRow("API Key",keyEdit);
-    form->addRow("模型名",modelEdit);
+    af->addRow("API 地址",urlEdit);
+    af->addRow("API Key",keyEdit);
+    af->addRow("模型名",modelEdit);
+    av->addLayout(af);
+    auto* apiHint=new QLabel("提示：如需启用自定义 API，请在「引擎与模型」页将译文引擎切换为自定义 API。");
+    apiHint->setWordWrap(true);
+    apiHint->setStyleSheet(QString("font-size:11.5px;color:%1;").arg(darkMode?"#8e9cbe":"#6f7d9b"));
+    av->addWidget(apiHint);
 
-    QKeySequenceEdit* hkEdits[4]{};
-    const char* hkLabels[4]={"视频热键","框选热键","暂停热键","停止热键"};
-    for(int k=0;k<4;++k){
-        hkEdits[k]=new QKeySequenceEdit(QKeySequence::fromString(hotkeySeqs[k],QKeySequence::PortableText));
-        hkEdits[k]->setClearButtonEnabled(true);
-        form->addRow(hkLabels[k],hkEdits[k]);
-    }
-    lay->addLayout(form);
+    const bool bridgeOn=bridge.listening();
+    const bool cueOn=webCueActive.load(std::memory_order_relaxed);
+    const QString extStatus=bridgeOn
+        ?QString("本地服务已监听 127.0.0.1:%1%2").arg(bridge.port()).arg(cueOn?" · 已收到网页字幕":" · 等待插件连接")
+        :QString("本地服务端口 18432 未启动（可能被占用）");
+    auto* extCard=new QWidget;
+    extCard->setObjectName("extCard");
+    extCard->setStyleSheet(darkMode
+        ?"#extCard{background:#1b2240;border:1px solid #2f3a66;border-radius:10px;}"
+        :"#extCard{background:#eef2ff;border:1px solid #d8dff8;border-radius:10px;}");
+    auto* el=new QHBoxLayout(extCard);
+    el->setContentsMargins(12,10,12,10);
+    auto* edot=new QLabel("●");
+    edot->setStyleSheet(QString("color:%1;font-size:11px;border:0;background:transparent;").arg(bridgeOn?(cueOn?"#10b981":"#3b82f6"):"#ef4444"));
+    auto* extBox=new QLabel(QString("<b>浏览器 0 延迟插件</b>（YouTube / B站 / TED / Coursera / VTT）<br/>%1<br/><span style='color:%2;'>安装：扩展页 → 开发者模式 → 加载已解压的扩展程序 →「浏览器插件」目录</span>")
+        .arg(extStatus,darkMode?"#93a1c4":"#5c6a88"));
+    extBox->setTextFormat(Qt::RichText);
+    extBox->setWordWrap(true);
+    extBox->setStyleSheet("font-size:11.5px;border:0;background:transparent;");
+    el->addWidget(edot,0,Qt::AlignTop);
+    el->addWidget(extBox,1);
+    av->addWidget(extCard);
+    av->addStretch();
+    stack->addWidget(pgApi);
+
+    lay->addWidget(stack,1);
+    setTab(0);
 
     auto syncOnlineFields=[&]{
         bool on=transBox->currentData().toString()=="custom";
         urlEdit->setEnabled(on);keyEdit->setEnabled(on);modelEdit->setEnabled(on);
+        apiHint->setVisible(!on);
         llmModelBox->setEnabled(transBox->currentData().toString()=="local_llm" && !models.isEmpty());
     };
     syncOnlineFields();
     connect(transBox,&QComboBox::currentIndexChanged,&dlg,syncOnlineFields);
 
-    const QString extStatus=bridge.listening()
-        ?QString("本地服务已监听 127.0.0.1:%1%2").arg(bridge.port()).arg(webCueActive.load(std::memory_order_relaxed)?" · 已收到网页字幕":" · 等待插件连接")
-        :QString("本地服务端口 18432 未启动（可能被占用）");
-    auto* extBox=new QLabel("浏览器 0 延迟插件（YouTube / B站 / TED / Coursera / VTT）："+extStatus+"\n安装：Chrome/Edge 打开扩展页 → 开发者模式 → 加载已解压的扩展程序 → 选择「浏览器插件」目录。");
-    extBox->setWordWrap(true);
-    extBox->setStyleSheet(darkMode
-        ?"background:#1c2345;border:1px solid #303a68;border-radius:10px;padding:9px;font-size:12px;color:#cbd5f2;"
-        :"background:#eef2ff;border:1px solid #d8dff8;border-radius:10px;padding:9px;font-size:12px;color:#334155;");
-    lay->addWidget(extBox);
-
     auto* row=new QHBoxLayout;
-    auto* dlBtn=new QPushButton("下载组件");dlBtn->setObjectName("sec");
-    connect(dlBtn,&QPushButton::clicked,&dlg,[this]{openDownloader();});
     auto* openExt=new QPushButton("打开插件目录");openExt->setObjectName("sec");
+    openExt->setCursor(Qt::PointingHandCursor);
     connect(openExt,&QPushButton::clicked,&dlg,[]{
         const QString base=QCoreApplication::applicationDirPath();
         QString dir=base+"/浏览器插件";
@@ -764,7 +1019,7 @@ void Panel::openSettings(){
     });
     auto* cancel=new QPushButton("取消");cancel->setObjectName("sec");
     auto* ok=new QPushButton("保存设置");
-    row->addWidget(dlBtn);row->addWidget(openExt);row->addStretch();row->addWidget(cancel);row->addWidget(ok);
+    row->addWidget(openExt);row->addStretch();row->addWidget(cancel);row->addWidget(ok);
     lay->addLayout(row);
     connect(cancel,&QPushButton::clicked,&dlg,&QDialog::reject);
     connect(ok,&QPushButton::clicked,&dlg,&QDialog::accept);
@@ -822,23 +1077,53 @@ void Panel::openGlossary(QString prefillEn){
         if(!existing.endsWith('\n')) existing+='\n';
         existing+=clean+"=";
     }
-    QDialog dlg(this);
-    dlg.setWindowTitle("译伴 · 自定义词表");
+    RoundedDialog dlg(this,darkMode,"译伴 · 自定义词表");
     dlg.setStyleSheet(dialogStyleSheet());
-    dlg.resize(480,340);
+    dlg.resize(500,375);
     auto* lay=new QVBoxLayout(&dlg);
-    auto* tip=new QLabel("每行一条「英文=中文」。保存后立即生效，无需重启。");
-    tip->setStyleSheet("font-size:12px;color:#5c6a88;");
+    lay->setContentsMargins(18,14,18,16);
+    lay->setSpacing(10);
+    auto* countBadge=new QLabel("0 条规则");
+    countBadge->setStyleSheet(QString("background:%1;color:%2;border:1px solid %3;border-radius:10px;padding:2px 9px;font-size:11px;font-weight:700;")
+        .arg(darkMode?"#292652":"#eeecff",darkMode?"#b8b0ff":"#594df1",darkMode?"#463f8c":"#dad6fc"));
+    auto* hdr=dlg.makeHeader("自定义词表","保存后立即生效");
+    hdr->insertWidget(2,countBadge);
+    lay->addLayout(hdr);
+
+    auto* tip=new QLabel("每行一条「英文=中文」（# 开头为注释）。保存后同时注入离线 Argos 与本地大模型 Qwen2.5。");
+    tip->setWordWrap(true);
+    tip->setStyleSheet(QString("font-size:12px;color:%1;").arg(darkMode?"#9fb0d6":"#5c6a88"));
     auto* edit=new QPlainTextEdit(existing);
+    edit->setStyleSheet(edit->styleSheet()+"QPlainTextEdit{font-family:Consolas,'Microsoft YaHei UI';font-size:13px;}");
     if(!prefillEn.isEmpty()){
         auto c=edit->textCursor();c.movePosition(QTextCursor::End);edit->setTextCursor(c);
     }
+    auto updateCount=[&]{
+        int n=0;
+        for(const auto& ln:edit->toPlainText().split('\n')){
+            const auto t=ln.trimmed();
+            if(!t.isEmpty() && !t.startsWith('#') && t.indexOf('=')>0) ++n;
+        }
+        countBadge->setText(QString("%1 条规则").arg(n));
+    };
+    updateCount();
+    connect(edit,&QPlainTextEdit::textChanged,&dlg,updateCount);
+
     auto* row=new QHBoxLayout;
+    auto* addEx=new QPushButton("+ 插入示例");addEx->setObjectName("sec");
+    connect(addEx,&QPushButton::clicked,&dlg,[&]{
+        QString cur=edit->toPlainText();
+        if(!cur.isEmpty() && !cur.endsWith('\n')) cur+='\n';
+        cur+="Dragon capsule=龙飞船\n";
+        edit->setPlainText(cur);
+        auto c=edit->textCursor();c.movePosition(QTextCursor::End);edit->setTextCursor(c);
+    });
+    row->addWidget(addEx);
     row->addStretch();
     auto* cancel=new QPushButton("取消");cancel->setObjectName("cancel");
     auto* saveBtn=new QPushButton("保存词表");
     row->addWidget(cancel);row->addWidget(saveBtn);
-    lay->addWidget(tip);lay->addWidget(edit);lay->addLayout(row);
+    lay->addWidget(tip);lay->addWidget(edit,1);lay->addLayout(row);
     connect(cancel,&QPushButton::clicked,&dlg,&QDialog::reject);
     connect(saveBtn,&QPushButton::clicked,&dlg,&QDialog::accept);
     if(dlg.exec()==QDialog::Accepted){
@@ -984,6 +1269,10 @@ void Panel::renderHistory(){
     }
     if(undoBtn) undoBtn->setVisible(!undoHistory.empty());
     if(itemBar) itemBar->setVisible(!displayedHistory.empty());
+    if(records){
+        if(auto* hs=records->findChild<QStackedWidget*>("historyStack"))
+            hs->setCurrentIndex(displayedHistory.empty()?0:1);
+    }
 }
 void Panel::exportHistory(){
     std::vector<HistoryItem> list;
@@ -1063,6 +1352,9 @@ void Panel::showHistory(){
         auto exp=new QPushButton("导出");
         auto copy=new QPushButton("复制全部");
         auto clear=new QPushButton("清空");
+        clear->setStyleSheet(darkMode
+            ?"QPushButton{background:#2d1f2b;color:#fca5a5;font-size:12px;border:1px solid #4c2a3a;border-radius:8px;padding:5px 10px;font-weight:600;}QPushButton:hover{background:#3f2434;}"
+            :"QPushButton{background:#fef2f2;color:#b91c1c;font-size:12px;border:1px solid #fecaca;border-radius:8px;padding:5px 10px;font-weight:600;}QPushButton:hover{background:#fee2e2;}");
         undoBtn=new QPushButton("撤销");
         undoBtn->setVisible(false);
         header->addWidget(exp);header->addWidget(copy);header->addWidget(clear);header->addWidget(undoBtn);
@@ -1070,6 +1362,7 @@ void Panel::showHistory(){
         searchBox=new QLineEdit(records);
         searchBox->setPlaceholderText("搜索英文原文或中文译文…");
         searchBox->setClearButtonEnabled(true);
+        searchBox->addAction(icon("search",darkMode?"#8e9cbe":"#7a88a8"),QLineEdit::LeadingPosition);
         searchBox->setText(historyQuery);
         connect(searchBox,&QLineEdit::textChanged,this,[this](const QString& q){
             historyQuery=q.trimmed();
@@ -1118,11 +1411,13 @@ void Panel::showHistory(){
         ib->setContentsMargins(0,0,0,0);
         ib->setSpacing(6);
         auto* ibHint=new QLabel("点选任意记录或选中文字后：");
-        ibHint->setStyleSheet("font-size:11.5px;color:#6c7a98;");
+        ibHint->setStyleSheet(QString("font-size:11.5px;color:%1;").arg(darkMode?"#8e9cbe":"#6c7a98"));
         auto* cOne=new QPushButton("复制选中");
         auto* gOne=new QPushButton("+加入词表");
         auto* dOne=new QPushButton("删除该条");
-        dOne->setStyleSheet("QPushButton{background:#fee2e2;color:#b91c1c;font-size:12px;border:0;border-radius:7px;padding:4px 9px;font-weight:600;}QPushButton:hover{background:#fecaca;}");
+        dOne->setStyleSheet(darkMode
+            ?"QPushButton{background:#2d1f2b;color:#fca5a5;font-size:12px;border:1px solid #4c2a3a;border-radius:7px;padding:4px 9px;font-weight:600;}QPushButton:hover{background:#3f2434;}"
+            :"QPushButton{background:#fee2e2;color:#b91c1c;font-size:12px;border:0;border-radius:7px;padding:4px 9px;font-weight:600;}QPushButton:hover{background:#fecaca;}");
         ib->addWidget(ibHint);ib->addStretch();ib->addWidget(cOne);ib->addWidget(gOne);ib->addWidget(dOne);
         auto pickSelected=[this]()->int{
             if(!log || displayedHistory.empty()) return -1;
@@ -1165,14 +1460,42 @@ void Panel::showHistory(){
             renderHistory();
         });
 
+        auto* titleDivider=new QFrame;
+        titleDivider->setFixedHeight(1);
+        titleDivider->setStyleSheet(QString("background:%1;border:0;").arg(darkMode?"#262e52":"#e5e9f5"));
         column->addLayout(titleRow);
+        column->addWidget(titleDivider);
         column->addLayout(header);
         column->addWidget(searchBox);
         column->addWidget(itemBar);
+        auto* hStack=new QStackedWidget(records);
+        hStack->setObjectName("historyStack");
+        auto* emptyBox=new QWidget;
+        emptyBox->setObjectName("historyEmpty");
+        emptyBox->setStyleSheet(darkMode
+            ?"#historyEmpty{background:#161c36;border:1px solid #2b3459;border-radius:12px;}"
+            :"#historyEmpty{background:white;border:1px solid #e1e5f4;border-radius:12px;}");
+        auto* el=new QVBoxLayout(emptyBox);
+        el->addStretch();
+        auto* eIcon=new QLabel;
+        eIcon->setAlignment(Qt::AlignCenter);
+        eIcon->setPixmap(icon("history",darkMode?"#465480":"#c5cde3").pixmap(QSize(46,46)));
+        eIcon->setStyleSheet("border:0;background:transparent;");
+        auto* eTitle=new QLabel("暂无翻译记录");
+        eTitle->setAlignment(Qt::AlignCenter);
+        eTitle->setStyleSheet(QString("font-size:15px;font-weight:700;color:%1;border:0;background:transparent;margin-top:8px;").arg(darkMode?"#c5d0ee":"#4c5a7a"));
+        auto* eSub=new QLabel("开始视频翻译、网页框选或输入文本后，句对会自动汇总到这里。\n支持按分类筛选、关键词搜索、一键导出 .srt / .md。");
+        eSub->setAlignment(Qt::AlignCenter);
+        eSub->setStyleSheet(QString("font-size:12px;color:%1;border:0;background:transparent;margin-top:2px;").arg(darkMode?"#7d8bb0":"#8592b0"));
+        el->addWidget(eIcon);
+        el->addWidget(eTitle);
+        el->addWidget(eSub);
+        el->addStretch();
+        hStack->addWidget(emptyBox);
         log=new QTextBrowser(records);
-        log->setPlaceholderText("开始翻译后，这里会显示英文原文和中文译文。");
         log->setOpenLinks(false);
-        column->addWidget(log);
+        hStack->addWidget(log);
+        column->addWidget(hStack,1);
         auto* gripRow=new QHBoxLayout;gripRow->setContentsMargins(0,0,0,0);
         gripRow->addStretch();
         gripRow->addWidget(new QSizeGrip(records));

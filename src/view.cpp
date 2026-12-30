@@ -214,7 +214,7 @@ RescueChip::RescueChip(Action onRestore):
     setAttribute(Qt::WA_ShowWithoutActivating);
     setCursor(Qt::PointingHandCursor);
     setToolTip("点击退出鼠标穿透");
-    resize(154,30);
+    resize(168,32);
 }
 void RescueChip::placeNear(const QRect& anchor){
     auto* scr=QGuiApplication::screenAt(anchor.center());
@@ -227,12 +227,13 @@ void RescueChip::placeNear(const QRect& anchor){
 void RescueChip::paintEvent(QPaintEvent*){
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    p.setBrush(QColor(16,22,42,238));
-    p.setPen(QPen(QColor(159,152,255,210),1.2));
-    p.drawRoundedRect(QRectF(.6,.6,width()-1.2,height()-1.2),15,15);
+    p.setBrush(QColor(16,22,42,240));
+    p.setPen(QPen(QColor(159,152,255,215),1.2));
+    p.drawRoundedRect(QRectF(.6,.6,width()-1.2,height()-1.2),16,16);
+    icon("lock","#a5b4fc").paint(&p,QRect(14,8,15,15));
     p.setPen(QColor("#f5f7ff"));
-    auto f=font();f.setPixelSize(11);f.setBold(true);p.setFont(f);
-    p.drawText(rect(),Qt::AlignCenter,"穿透中 · 点此恢复");
+    auto f=font();f.setPixelSize(11.5);f.setBold(true);p.setFont(f);
+    p.drawText(QRect(32,0,width()-42,height()),Qt::AlignVCenter|Qt::AlignLeft,"穿透中 · 点此恢复");
 }
 void RescueChip::mousePressEvent(QMouseEvent* e){
     if(e->button()==Qt::LeftButton && restore) restore();
@@ -387,19 +388,20 @@ Float::Float(bool reader,Style& settings,Controls callbacks):
         // Siri-style reactive voice-recognition wave + compact live status beside it.
         siri=new SiriWave(bar,controls.pause);
         siri->setGeometry(10,2,68,36);
-        status=label(bar,{82,2,88,36},"准备播放设备",11,"#c8d2ec");
-        int x=174;
+        status=label(bar,{82,2,80,36},"准备播放设备",11,"#c8d2ec");
+        int x=166;
         auto sep=[&]{
             auto* v=new QWidget(bar);
             v->setGeometry(x+2,11,1,18);
-            v->setStyleSheet("background:rgba(255,255,255,36);");
+            v->setStyleSheet("background:rgba(255,255,255,34);");
             x+=8;
         };
-        auto tool=[&](QString symbol,QString text,QString tip,Action fn,int width=32){
+        auto tool=[&](QString symbol,QString text,QString tip,Action fn,int width=30){
             auto b=button(bar,{x,4,width,32},text,symbol,tip,fn,true);
-            x+=width+6;
+            x+=width+4;
             return b;
         };
+        const QString checkedGlass="QPushButton:checked{background:rgba(99,102,241,92);border:1px solid rgba(165,180,252,155);color:#f3f5ff;}";
         // Hidden semantic pause button proxy preserves keyboard/test lookup ("暂停或继续") cleanly.
         pauseButton=button(bar,{10,4,66,32},"","","暂停或继续  Ctrl + F10",controls.pause,true);
         pauseButton->setVisible(false);
@@ -412,45 +414,45 @@ Float::Float(bool reader,Style& settings,Controls callbacks):
             }
             state(style.finalOnly?"仅显示定稿":"暂译会随语音修正");
             controls.save();
-        },56);
+        },54);
         finalBtn->setCheckable(true);
         finalBtn->setChecked(style.finalOnly);
-        finalBtn->setStyleSheet(finalBtn->styleSheet()+"QPushButton:checked{background:#5a50ea;border:1px solid #aba4ff;}");
+        finalBtn->setStyleSheet(finalBtn->styleSheet()+checkedGlass);
         twoLineBtn=tool("","双行","双行滚动保留上一句",[this]{
             style.twoLine=!style.twoLine;
             if(!style.twoLine) hasPrevious=false;
             refresh();
             state(style.twoLine?"保留上一句定稿":"仅显示当前一句");
             controls.save();
-        },44);
+        },42);
         twoLineBtn->setCheckable(true);
         twoLineBtn->setChecked(style.twoLine);
-        twoLineBtn->setStyleSheet(twoLineBtn->styleSheet()+"QPushButton:checked{background:#5a50ea;border:1px solid #aba4ff;}");
+        twoLineBtn->setStyleSheet(twoLineBtn->styleSheet()+checkedGlass);
         throughBtn=tool("","穿透","鼠标穿透（点胶囊或从托盘关闭）",[this]{
             setClickThrough(!style.clickThrough);
             state(style.clickThrough?"已开启鼠标穿透":"已关闭鼠标穿透");
             controls.save();
-        },44);
+        },42);
         throughBtn->setCheckable(true);
         throughBtn->setChecked(style.clickThrough);
-        throughBtn->setStyleSheet(throughBtn->styleSheet()+"QPushButton:checked{background:#5a50ea;border:1px solid #aba4ff;}");
+        throughBtn->setStyleSheet(throughBtn->styleSheet()+checkedGlass);
         sep();
-        dual=tool("","","双语或仅中文",[this]{style.dual=!style.dual;refresh();controls.save();},44);
-        tool("","A−","缩小字号",[this]{fontDelta(-2);},30);
-        sizeBadge=label(bar,{x-2,4,22,32},QString::number(style.px),11,"#b7c3df",true,Qt::AlignCenter);
-        x+=24;
-        tool("","A+","放大字号",[this]{fontDelta(2);},30);
+        dual=tool("","","双语或仅中文",[this]{style.dual=!style.dual;refresh();controls.save();},42);
+        tool("","A−","缩小字号",[this]{fontDelta(-2);},28);
+        sizeBadge=label(bar,{x-1,4,22,32},QString::number(style.px),11,"#b7c3df",true,Qt::AlignCenter);
+        x+=23;
+        tool("","A+","放大字号",[this]{fontDelta(2);},28);
         tool("opacity","","切换背景深浅",[this]{
             style.opacity=style.opacity>=95?50:std::min(96,style.opacity+16);
             update();controls.save();
-        },30);
+        },28);
         sep();
         tool("copy","","复制译文",[this]{
             if(!pairs.empty()){QApplication::clipboard()->setText(copyText(pairs));state("已复制译文");}
-        },30);
-        tool("","+词","加入自定义词表",[this]{if(controls.addTerm) controls.addTerm();},38);
-        tool("history","","本次记录",controls.history,30);
-        tool("stop","","停止  Ctrl + F11",controls.stop,30);
+        },28);
+        tool("","+词","加入自定义词表",[this]{if(controls.addTerm) controls.addTerm();},36);
+        tool("history","","本次记录",controls.history,28);
+        tool("stop","","停止  Ctrl + F11",controls.stop,28);
         bar->setFixedSize(x+6,40);
     }else{
         bar->resize(490,38);
@@ -888,8 +890,10 @@ void Float::paintEvent(QPaintEvent*){
     p.setRenderHint(QPainter::Antialiasing);
     p.setPen(Qt::NoPen);
     if(web){
-        p.setBrush(QColor(19,25,46,248));p.drawRoundedRect(rect(),16,16);
-        p.setPen(QColor("#33405d"));p.drawLine(15,47,width()-15,47);
+        p.setBrush(QColor(17,23,44,248));
+        p.setPen(QPen(QColor("#334066"),1.0));
+        p.drawRoundedRect(QRectF(.5,.5,width()-1,height()-1),16,16);
+        p.setPen(QColor("#2c385a"));p.drawLine(15,47,width()-15,47);
         if(scanning){
             const float lx=15.f+scanT*(width()-90.f);
             QLinearGradient gl(lx,47,lx+60,47);
@@ -928,11 +932,11 @@ void Float::paintEvent(QPaintEvent*){
     }
     // Live streaming ("● 实时") or web track zero-latency sync ("● 同频") pill.
     if((provisional || syncedWeb) && hasText){
-        auto lf=this->font();lf.setPixelSize(9);lf.setBold(true);p.setFont(lf);
-        const QRect lbox(card.left()+8,card.top()+4,46,14);
-        p.setBrush(syncedWeb?QColor(99,102,241,185):QColor(20,184,166,155));
-        p.setPen(QPen(syncedWeb?QColor(165,180,252,200):QColor(94,234,212,175),1));
-        p.drawRoundedRect(lbox,7,7);
+        auto lf=this->font();lf.setPixelSize(9.5);lf.setBold(true);p.setFont(lf);
+        const QRect lbox(card.left()+10,card.top()+6,48,15);
+        p.setBrush(syncedWeb?QColor(99,102,241,175):QColor(20,184,166,155));
+        p.setPen(QPen(syncedWeb?QColor(165,180,252,195):QColor(94,234,212,175),1));
+        p.drawRoundedRect(lbox,7.5,7.5);
         p.setPen(QColor("#f5f7ff"));
         p.drawText(lbox,Qt::AlignCenter,syncedWeb?syncBadgeText:QString("● 实时"));
     }
