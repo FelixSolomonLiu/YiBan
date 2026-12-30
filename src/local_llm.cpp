@@ -1,36 +1,75 @@
 #include "local_llm.h"
+#include "online.h"
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QTcpSocket>
+#include <chrono>
 
 namespace yiban {
 LocalLlmServer::~LocalLlmServer(){ stop(); }
 
-std::pair<QString,QString> LocalLlmServer::locatePair(){
+namespace {
+QDir locateLlmDir(){
     const QString base=QCoreApplication::applicationDirPath();
     for(const QString& rel:{QString("llm"),QString("../llm"),QString("../../.deps/llm")}){
         QDir d(QDir(base).filePath(rel));
         if(!d.exists()) continue;
         QFileInfo exe(d.filePath("llama-server.exe"));
         auto models=d.entryInfoList({"*.gguf"},QDir::Files,QDir::Size|QDir::Reversed);
-        if(exe.isFile() && !models.isEmpty()){
-            return {QDir::toNativeSeparators(exe.absoluteFilePath()),
-                    QDir::toNativeSeparators(models.first().absoluteFilePath())};
+        if(exe.isFile() && !models.isEmpty()) return d;
+    }
+    return QDir(QString());
+}
+}
+
+QStringList LocalLlmServer::availableModels(){
+    QDir d=locateLlmDir();
+    if(d.path().isEmpty()) return {};
+    QStringList out;
+    for(const auto& fi:d.entryInfoList({"*.gguf"},QDir::Files,QDir::Size|QDir::Reversed))
+        out<<fi.fileName();
+    return out;
+}
+
+std::pair<QString,QString> LocalLlmServer::locatePair(const QString& preferred){
+    QDir d=locateLlmDir();
+    if(d.path().isEmpty()) return {};
+    QFileInfo exe(d.filePath("llama-server.exe"));
+    auto models=d.entryInfoList({"*.gguf"},QDir::Files,QDir::Size|QDir::Reversed);
+    if(!exe.isFile() || models.isEmpty()) return {};
+    QFileInfo chosen=models.first();
+    if(!preferred.isEmpty()){
+        for(const auto& fi:models){
+            if(fi.fileName().compare(preferred,Qt::CaseInsensitive)==0){chosen=fi;break;}
         }
     }
-    return {};
+    return {QDir::toNativeSeparators(exe.absoluteFilePath()),
+            QDir::toNativeSeparators(chosen.absoluteFilePath())};
 }
 QString LocalLlmServer::findExecutable(){ return locatePair().first; }
-QString LocalLlmServer::findModel(){ return locatePair().second; }
+QString LocalLlmServer::findModel(const QString& preferred){ return locatePair(preferred).second; }
 bool LocalLlmServer::available(){
     auto pair=locatePair();
     return !pair.first.isEmpty() && !pair.second.isEmpty();
 }
+void LocalLlmServer::setPreferredModel(const QString& fileName){
+    std::lock_guard g(procLock);
+    preferredModel=fileName;
+}
+QString LocalLlmServer::getPreferredModel() const {
+    std::lock_guard g(procLock);
+    return preferredModel;
+}
+QString LocalLlmServer::modelName() const {
+    std::lock_guard g(procLock);
+    return activeModel;
+}
 void LocalLlmServer::cleanupIfExited() const {
     if(process && WaitForSingleObject(process,0)!=WAIT_TIMEOUT){
         const_cast<LocalLlmServer*>(this)->readyFlag.store(false,std::memory_order_relaxed);
+        const_cast<LocalLlmServer*>(this)->warmedFlag.store(false,std::memory_order_relaxed);
         CloseHandle(process);
         const_cast<LocalLlmServer*>(this)->process=nullptr;
     }
@@ -60,22 +99,58 @@ bool LocalLlmServer::probeReady(){
     }
     QTcpSocket s;
     s.connectToHost("127.0.0.1",p);
-    const bool ok=s.waitForConnected(120);
-    s.disconnectFromHost();
+    bool ok=false;
+    if(s.waitForConnected(120)){
+        // llama-server opens TCP before the .gguf finishes loading (returns 503 Loading model).
+        // Verify HTTP 200 on /health so callers never see a premature ready signal.
+        s.write("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        s.flush();
+        if(s.waitForReadyRead(200)){
+            const QByteArray resp=s.readAll();
+            ok=resp.startsWith("HTTP/1.1 200") || resp.startsWith("HTTP/1.0 200");
+        }
+        s.disconnectFromHost();
+    }
     readyFlag.store(ok,std::memory_order_relaxed);
     return ok;
 }
+void LocalLlmServer::startMonitor(){
+    monitor=std::jthread([this](std::stop_token st){
+        while(!st.stop_requested()){
+            const bool alive=isRunning();
+            if(!alive){
+                readyFlag.store(false,std::memory_order_relaxed);
+                break;
+            }
+            if(!inBackoff()){
+                const bool ok=probeReady();
+                if(ok && !warmedFlag.load(std::memory_order_relaxed)){
+                    OnlineConfig cfg;
+                    cfg.enabled=true;
+                    cfg.baseUrl=endpointUrl();
+                    cfg.model=modelName();
+                    if(warmupOnline(cfg,10000))
+                        warmedFlag.store(true,std::memory_order_relaxed);
+                }
+            }
+            for(int i=0;i<12 && !st.stop_requested();++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    });
+}
 bool LocalLlmServer::start(quint16 p){
+    stop();
     std::lock_guard g(procLock);
     cleanupIfExited();
     if(process) return true;
-    auto pair=locatePair();
+    auto pair=locatePair(preferredModel);
     if(pair.first.isEmpty() || pair.second.isEmpty()) return false;
     const QString exe=pair.first;
     const QString model=pair.second;
     activePort=p;
     activeModel=QFileInfo(model).fileName();
     backoffUntilMs.store(0,std::memory_order_relaxed);
+    warmedFlag.store(false,std::memory_order_relaxed);
 
     if(!job){
         job=CreateJobObjectW(nullptr,nullptr);
@@ -86,8 +161,8 @@ bool LocalLlmServer::start(quint16 p){
         }
     }
 
-    // Bind strictly to localhost, offload all layers to Vulkan GPU, compact 512 context & 1 slot keeps VRAM lean alongside Whisper.
-    QString cmd=QString("\"%1\" -m \"%2\" --host 127.0.0.1 --port %3 -ngl 99 -c 512 -np 1 --no-webui --log-disable")
+    // Bind strictly to localhost, offload all layers to Vulkan GPU, quantize KV cache to q8_0 & reuse shared prefix.
+    QString cmd=QString("\"%1\" -m \"%2\" --host 127.0.0.1 --port %3 -ngl 99 -c 1024 -np 1 -fa auto -ctk q8_0 -ctv q8_0 --cache-reuse 64 --no-webui --log-disable")
         .arg(exe,model).arg(activePort);
     std::wstring cmdBuf=cmd.toStdWString();
     std::wstring workDir=QFileInfo(exe).absolutePath().toStdWString();
@@ -104,11 +179,15 @@ bool LocalLlmServer::start(quint16 p){
     CloseHandle(pi.hThread);
     process=pi.hProcess;
     readyFlag.store(false,std::memory_order_relaxed);
+    startMonitor();
     return true;
 }
 void LocalLlmServer::stop(){
+    monitor.request_stop();
+    if(monitor.joinable()) monitor.join();
     std::lock_guard g(procLock);
     readyFlag.store(false,std::memory_order_relaxed);
+    warmedFlag.store(false,std::memory_order_relaxed);
     if(process){
         TerminateProcess(process,0);
         WaitForSingleObject(process,1500);

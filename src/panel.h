@@ -5,6 +5,7 @@
 #include "bridge.h"
 #include "online.h"
 #include "local_llm.h"
+#include "secrets.h"
 #include <QSystemTrayIcon>
 #include <QSettings>
 #include <QPlainTextEdit>
@@ -38,9 +39,12 @@ class Panel:public QWidget{
     bool previewAudioOn=false;
     std::atomic<bool> webCueActive=false;
     std::atomic<qint64> webCueAtMs=0;
+    std::atomic<bool> llmForText=false;
     std::atomic<EngineMode> engineMode=EngineMode::Auto;
     std::atomic<AccelMode> accelMode=AccelMode::Auto;
     std::atomic<TranslatorKind> translatorKind=TranslatorKind::LocalLlm;
+    QString preferredLlmModel;
+    QString hotkeySeqs[4]={"Ctrl+F8","Ctrl+F9","Ctrl+F10","Ctrl+F11"};
     mutable std::mutex cfgLock;
     OnlineConfig onlineCfg;
     BridgeServer bridge;
@@ -60,8 +64,10 @@ class Panel:public QWidget{
     void stopAudioPreview();
     void openGlossary(QString prefillEn={});
     void openSettings();
+    void openDownloader();
+    void registerHotkeys(bool notifyConflicts=false);
     void setupBridge();
-    void syncLocalLlm();
+    void syncLocalLlm(bool forceRestart=false);
     void refreshDevHint();
     OnlineConfig activeTranslatorConfig() const;
     void importTextFile(QString path={});
@@ -80,6 +86,7 @@ class Panel:public QWidget{
     QSizeGrip* panelGrip=nullptr;
     QAction* excludeAction=nullptr;
     QAction* throughAction=nullptr;
+    QAction* hotkeyMenuActs[3]{};
     QLabel *keyHint=nullptr,*hint=nullptr,*sizes[2]{},*charBadge=nullptr,*devHintLabel=nullptr;
     QLabel *srcLbl=nullptr,*dstLbl=nullptr;
     QPushButton *clearTxtBtn=nullptr,*pasteTxtBtn=nullptr,*copyTxtBtn=nullptr;
@@ -110,6 +117,7 @@ class Panel:public QWidget{
     QSystemTrayIcon tray;
     QMenu menu;
     Jobs jobs;
+    Jobs bridgeJobs;
     std::jthread capture;
     void layoutPanel();
     void options(int index);

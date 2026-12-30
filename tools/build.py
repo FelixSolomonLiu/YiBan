@@ -129,7 +129,16 @@ def ensure_artifacts():
     })
 
 
-def copy_runtime(target: Path, env: dict):
+def link_or_copy(src: Path, dst: Path):
+    if dst.exists():
+        dst.unlink()
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def copy_runtime(target: Path, env: dict, include_llm: bool = True):
     target.mkdir(parents=True, exist_ok=True)
     crt = Path(env["VCToolsRedistDir"]) / "x64/Microsoft.VC143.CRT"
     for pattern in ("msvcp140*.dll", "vcruntime140*.dll", "concrt140.dll"):
@@ -148,8 +157,26 @@ def copy_runtime(target: Path, env: dict):
     if (ROOT / "extension").is_dir():
         shutil.copytree(ROOT / "extension", target / "浏览器插件", dirs_exist_ok=True)
     for opt in ("cuda", "llm"):
-        if (DEPS / opt).is_dir():
-            shutil.copytree(DEPS / opt, target / opt, dirs_exist_ok=True)
+        if opt == "llm" and not include_llm:
+            continue
+        src_opt = DEPS / opt
+        if src_opt.is_dir():
+            dst_opt = target / opt
+            dst_opt.mkdir(parents=True, exist_ok=True)
+            if opt == "llm":
+                # Keep only llama-server.exe, runtime DLLs, Vulkan/CPU fallback DLLs, license, and .gguf models.
+                keep_prefixes = ("llama-server", "llama.dll", "llama-common.dll", "mtmd.dll",
+                                 "ggml.dll", "ggml-base.dll", "ggml-vulkan.dll", "libomp.dll",
+                                 "LICENSE-LLVM-OpenMP", "ggml-cpu-x64.dll", "ggml-cpu-sse42.dll",
+                                 "ggml-cpu-sandybridge.dll", "ggml-cpu-haswell.dll",
+                                 "ggml-cpu-alderlake.dll", "ggml-cpu-zen4.dll")
+                for f in src_opt.iterdir():
+                    if f.is_file() and (f.suffix.lower() == ".gguf" or f.name.startswith(keep_prefixes)):
+                        link_or_copy(f, dst_opt / f.name)
+            else:
+                for f in src_opt.iterdir():
+                    if f.is_file():
+                        link_or_copy(f, dst_opt / f.name)
     shutil.copytree(DEPS / "models", target / "models", dirs_exist_ok=True)
     for f in (DEPS / "licenses").glob("*.txt"):
         shutil.copy2(f, target / "licenses" / f.name)
@@ -176,22 +203,24 @@ def main():
             subprocess.run(["cmake", "-S", str(DEPS / "sentencepiece-0.2.1"), "-B", str(spbuild), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DSPM_ENABLE_SHARED=OFF", "-DSPM_ENABLE_TCMALLOC=OFF"], env=env, check=True)
             subprocess.run(["cmake", "--build", str(spbuild), "--target", "sentencepiece-static", "-j", "6"], env=env, check=True)
 
-    cfg = ["cmake", "-S", str(ROOT), "-B", str(BUILD), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", f"-DDEPS={DEPS}"]
-    bld = ["cmake", "--build", str(BUILD), "-j", "6"]
+    cmake_exe = shutil.which("cmake", path=env["PATH"]) or "cmake"
+    ctest_exe = shutil.which("ctest", path=env["PATH"]) or "ctest"
+    cfg = [cmake_exe, "-S", str(ROOT), "-B", str(BUILD), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", f"-DDEPS={DEPS}"]
+    bld = [cmake_exe, "--build", str(BUILD), "-j", "6"]
     if args.installer:
         cfg.insert(1, "--fresh")
         bld.append("--clean-first")
     subprocess.run(cfg, env=env, check=True)
     subprocess.run(bld, env=env, check=True)
 
-    copy_runtime(RUN, env)
-    subprocess.run(["ctest", "--test-dir", str(BUILD), "--output-on-failure"], env=env, check=True)
+    copy_runtime(RUN, env, include_llm=False)
+    subprocess.run([ctest_exe, "--test-dir", str(BUILD), "--output-on-failure"], env=env, check=True)
     if args.desktop_test:
         subprocess.run([str(RUN / "desktop_tests.exe")], env=env, check=True)
 
     if BUNDLE.exists():
         shutil.rmtree(BUNDLE)
-    copy_runtime(BUNDLE, env)
+    copy_runtime(BUNDLE, env, include_llm=True)
     shutil.copy2(RUN / "YiBan.exe", BUNDLE / "译伴.exe")
     print(f"Ready {BUNDLE / '译伴.exe'}")
 

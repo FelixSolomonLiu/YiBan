@@ -1,8 +1,8 @@
 <p align="center"><img src="assets/logo.png" width="76" alt="译伴图标"></p>
 
-<h1 align="center">译伴 · YiBan 2.5.1</h1>
+<h1 align="center">译伴 · YiBan 2.6.0</h1>
 
-<p align="center">C++20 原生 Windows 应用。纯本地双引擎同频英中翻译：网页字幕 0 延迟直读 + NVIDIA GPU 加速音频流式 + 本地 Qwen2.5-3B。</p>
+<p align="center">C++20 原生 Windows 应用。纯本地双引擎同频英中翻译：多站网页字幕 0 延迟整轨预译 + NVIDIA GPU 加速音频流式 + 本地 Qwen2.5（1.5B / 3B）。</p>
 
 <p align="center"><a href="https://github.com/FelixSolomonLiu/YiBan/releases/latest"><strong>下载 Windows x64 版</strong></a>　·　<a href="#从源码构建">从源码构建</a>　·　<a href="https://github.com/FelixSolomonLiu/YiBan/issues">反馈问题</a></p>
 
@@ -14,6 +14,20 @@
 - 音频采集和模型推理分别运行在后台线程。语音片段按停顿切分，先显示草稿，停顿后校正。跟不上实时速度时优先保留整句，积压过多时会跳过旧片段。
 - 默认用 CPU INT8 推理。空闲时不打开音频设备，停止视频翻译后立即关闭回环。推理队列闲置 45 秒后释放模型，下次使用时会重新加载。
 - 安装目录、快捷方式和偏好设置与 [1.0 版](https://github.com/FelixSolomonLiu/YiBan/releases/tag/v1.0.0) 分开。两版可以同时保留，请一次运行一个版本，以免争用全局快捷键。
+
+## 2.6.0 新特性与优化
+
+- **本地大模型速度与译质全面升级**：
+  - **连接复用与启动预热**：`src/online.cpp` 复用 `thread_local QNetworkAccessManager` 长连接，后台监控线程检测到 `llama-server` 就绪后自动预热（启用 `-fa auto -ctk q8_0 -ctv q8_0 --cache-reuse 64` 量化 KV 并复用共享前缀）。
+  - **词表与上下文注入**：用户自定义词表 `glossary.txt` 与内置术语同时注入本地大模型 prompt；实时音频翻译携带上一句英中上下文提高代词连贯度，并向 Whisper 注入 `initial_prompt` 减少技术词听错。
+  - **真正批量翻译 + 独立队列**：`/translate-batch` 改用单次编号批量 prompt（解析异常自动回退逐句/Argos），并独立运行在 `bridgeJobs` 队列，不再与实时音频/OCR 争抢线程或被 `jobs.cancel()` 中断；空闲卸载拉长至 5 分钟。
+  - **可选文本/OCR 大模型润色 & 模型档位切换**：在「引擎设置」可自由选择 `.gguf` 档位（如 `1.5B` / `3B`）并按需开启文本翻译与框选 OCR 大模型润色。
+- **多站浏览器插件 `2.6.0`**：新增 **Bilibili 整轨字幕预译** 与 **HTML5 `<track>` WebVTT 整轨预译**，YouTube 自动字幕（ASR）支持碎句合并，预译窗口按视频倍速自适应扩展，弹窗新增实时轨道/预译进度/缓存诊断。
+- **安全、热键与分发优化**：
+  - 自定义 API Key 改用 **Windows DPAPI** 加密保存（`online/apiKeyEnc`），旧明文自动迁移并清除。
+  - 全局热键（默认 `Ctrl + F8..F11`）支持在「引擎设置」自定义并即时重注册。
+  - 新增「下载组件」对话框（清华 PyPI 镜像 CUDA 12.1 + ModelScope `Qwen2.5-1.5B/3B`），支持断点续传与 SHA-256 校验；构建脚本自动裁剪 `llm\` 内无关 CLI 工具节省体积；`tools/setup.iss` 支持 `/DLite=1` 生成可直传 GitHub Releases 的轻量版安装包。
+  - 修复快捷方式启动时「打开插件目录」与「快速上手」路径依赖工作目录的问题；音频 `hardCut` 支持静音谷底自适应 0 重叠切分。
 
 ## 2.5.1 新特性与修复
 
@@ -38,7 +52,7 @@
 
 从 [Releases](https://github.com/FelixSolomonLiu/YiBan/releases/latest) 下载文件名以 `Windows-x64-Setup.exe` 结尾的安装包。它包含语音模型、翻译模型和运行环境。安装后打开**译伴**，不用注册账号、填写 API 密钥或安装 Python。
 
-| 快捷键 | 操作 |
+| 快捷键 | 操作（可在「引擎设置」自定义） |
 | --- | --- |
 | **Ctrl + F8** | 启动或停止英文视频翻译 |
 | **Ctrl + F9** | 框选或重选屏幕上的英文区域，按 Esc 取消框选 |
@@ -70,7 +84,7 @@
 ## 隐私与使用边界
 
 - 语音、屏幕文字和译文在本地处理。应用不调用在线翻译服务，不打开麦克风，也不把录音和截图写入文件。
-- 历史列表保留本次运行中最近的 120 条记录。退出后清空。字号、播放设备等偏好保存在 `%LOCALAPPDATA%\YiBan\preferences.ini`。
+- 历史列表保留本次运行中最近的 500 条视频 / 120 条网页 / 120 条文本记录。退出后清空。字号、播放设备、热键等偏好保存在 `%LOCALAPPDATA%\YiBan\preferences.ini`；若启用自定义 API，API Key 经 Windows DPAPI 加密存储。
 - 按播放设备采集混合声音，其他应用也可能被听到。切换耳机后请重新选择设备并开始翻译。
 - 框选模式固定读取屏幕坐标，不修改网页结构。切换到其他应用前可暂停。两种实时模式一次运行一种。
 - 支持英语到简体中文。噪声、口音、专有名词、多栏排版和小字号都可能带来错误。部分受保护内容无法采集。独占全屏可能遮挡浮窗。

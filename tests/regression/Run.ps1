@@ -25,7 +25,7 @@ if(!$ReuseBuild){
     $libs=@("$build\translation.lib","$build\CMakeFiles\YiBan.dir\src\session.cpp.obj","$qt\lib\Qt6Widgets.lib","$qt\lib\Qt6Core.lib","$qt\lib\Qt6Gui.lib","$qt\lib\Qt6Svg.lib","$qt\lib\Qt6Network.lib","$repoPath\.deps\lib\ctranslate2.lib","$repoPath\.deps\lib\onnxruntime.lib","$repoPath\.deps\spbuild\src\sentencepiece.lib")
     Push-Location $bin
     try{
-        cl.exe /nologo /O2 /bigobj /utf-8 /EHsc /MD /std:c++20 /Zc:__cplusplus /permissive- /DUNICODE /D_UNICODE /DQT_NO_KEYWORDS /DQT_NO_DEBUG /D_WIN32_WINNT=0x0A00 /DNOMINMAX /DWIN32_LEAN_AND_MEAN @includes "$PSScriptRoot\audit.cpp" /Fe:YiBanAudit.exe /link @libs psapi.lib windowsapp.lib ole32.lib propsys.lib uuid.lib ksuser.lib user32.lib gdi32.lib shell32.lib
+        cl.exe /nologo /O2 /bigobj /utf-8 /EHsc /MD /std:c++20 /Zc:__cplusplus /permissive- /DUNICODE /D_UNICODE /DQT_NO_KEYWORDS /DQT_NO_DEBUG /D_WIN32_WINNT=0x0A00 /DNOMINMAX /DWIN32_LEAN_AND_MEAN @includes "$PSScriptRoot\audit.cpp" /Fe:YiBanAudit.exe /link @libs psapi.lib windowsapp.lib ole32.lib propsys.lib uuid.lib ksuser.lib user32.lib gdi32.lib shell32.lib crypt32.lib
         if($LASTEXITCODE){throw 'Audit compilation failed'}
     }finally{Pop-Location}
 }

@@ -16,6 +16,7 @@ public:
         std::unique_ptr<Reader> reader;
         QString lastPage;
         QString lastFinalEn;
+        QString lastFinalZh;
         QString lastDraftEn;
         quint64 lastDraftSeg=0;
     };

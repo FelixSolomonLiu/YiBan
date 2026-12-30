@@ -123,8 +123,10 @@ struct Segmenter::State {
                     float score=vp*2.f+std::min(0.5f,e*4.f);
                     if(score<bestScore) {bestScore=score;cut=i;}
                 }
-                // Retain 0.35 s overlap across hard cuts so boundary phrases like "getting it right" stay whole.
-                keepOverlap=std::min<size_t>(11,cut);
+                // Adaptive overlap: 0 frames at true quiet pauses to prevent duplicates, 0.35 s mid-speech.
+                float cutEnergy=std::inner_product(speech[cut].begin(),speech[cut].end(),speech[cut].begin(),0.f)/float(step);
+                if(probs[cut]<0.25f && cutEnergy<0.002f) keepOverlap=0;
+                else keepOverlap=std::min<size_t>(11,cut);
             }
             if(voiced>=8 || (pauseCut && voiced>=6)) send(cut,true);
             const size_t eraseCount=cut-keepOverlap;

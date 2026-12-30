@@ -1,7 +1,9 @@
 #pragma once
+#include <QList>
 #include <QStringList>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace yiban {
@@ -24,11 +26,13 @@ public:
     QString activeDevice() const;
     static bool cudaReady();
     void prepareSpeech(bool precise);
-    QString recognize(std::span<const float> samples, bool final);
+    QString recognize(std::span<const float> samples, bool final, const QString& promptHint = {});
     Pairs translate(const QStringList& lines, bool draft = false, bool spoken = false);
     QString sentence(const QString& text, bool draft = false, bool spoken = false);
     void forget();
     void unload();
+    static QList<std::pair<QString,QString>> matchingTerms(const QString& text);
+    static QStringList glossaryPromptWords(int limit = 16);
     static QString trimEcho(const QString& text, double seconds);
     static QString mergeOverlap(const QString& previousEn, const QString& nextEn);
     static QString dedupRepeats(const QString& text);

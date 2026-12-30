@@ -17,9 +17,11 @@
 #include <cmath>
 #include <numbers>
 #include <algorithm>
+#include <mutex>
 #include <stdexcept>
 #include <iostream>
 #include <thread>
+#include <unordered_map>
 
 namespace yiban {
 namespace ct = ctranslate2;
@@ -383,6 +385,103 @@ const QList<std::pair<QString,QString>> builtinTerms={
     {"dark matter","暗物质"},
     {"dark energy","暗能量"}
 };
+
+std::mutex gGlossaryLock;
+QList<std::pair<QString,QString>> gUserTerms;
+QDateTime gGlossaryMtime;
+QList<std::pair<QString,QString>> loadSharedUserTerms(bool* changed=nullptr){
+    std::lock_guard g(gGlossaryLock);
+    const QString path=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/glossary.txt";
+    QFileInfo info(path);
+    if(!info.exists()){
+        if(!gUserTerms.isEmpty()){
+            gUserTerms.clear();
+            gGlossaryMtime=QDateTime();
+            if(changed) *changed=true;
+        }
+        return {};
+    }
+    if(info.lastModified()!=gGlossaryMtime){
+        gGlossaryMtime=info.lastModified();
+        gUserTerms.clear();
+        QFile f(path);
+        if(f.open(QIODevice::ReadOnly|QIODevice::Text)){
+            QTextStream in(&f);
+            in.setEncoding(QStringConverter::Utf8);
+            while(!in.atEnd()){
+                auto line=in.readLine().trimmed();
+                if(line.isEmpty() || line.startsWith('#')) continue;
+                int eq=line.indexOf('=');
+                if(eq>0){
+                    auto en=line.left(eq).trimmed();
+                    auto zh=line.mid(eq+1).trimmed();
+                    if(!en.isEmpty() && !zh.isEmpty()) gUserTerms.push_back({en,zh});
+                }
+            }
+        }
+        if(changed) *changed=true;
+    }
+    return gUserTerms;
+}
+
+// Lightweight greedy longest-match Whisper prompt encoder using model vocabulary.txt.
+class PromptEncoder {
+    std::unordered_map<std::string,size_t> vocab;
+    std::array<QString,256> byteMap;
+    size_t maxTokenLen=1;
+    QString loadedPath;
+public:
+    PromptEncoder(){
+        int index=256;
+        for(int b=0;b<256;++b){
+            bool visible=(b>=33 && b<=126)||(b>=161 && b<=172)||b>=174;
+            byteMap[b]=QString(QChar(visible?b:index++));
+        }
+    }
+    void ensureLoaded(const QString& path){
+        if(loadedPath==path) return;
+        loadedPath=path;
+        vocab.clear();
+        maxTokenLen=1;
+        QFile f(path);
+        if(!f.open(QIODevice::ReadOnly|QIODevice::Text)) return;
+        size_t id=0;
+        while(!f.atEnd() && id<50256){
+            QByteArray raw=f.readLine();
+            while(!raw.isEmpty() && (raw.back()=='\n' || raw.back()=='\r')) raw.chop(1);
+            std::string s=raw.toStdString();
+            if(!s.empty()){
+                maxTokenLen=std::min<size_t>(32,std::max(maxTokenLen,s.size()));
+                vocab.emplace(std::move(s),id);
+            }
+            ++id;
+        }
+    }
+    std::vector<size_t> encode(const QString& text,size_t maxTokens=48) const {
+        if(vocab.empty() || text.trimmed().isEmpty()) return {};
+        QByteArray utf8=text.trimmed().left(160).toUtf8();
+        std::string mapped;
+        mapped.reserve(utf8.size()*2);
+        for(unsigned char b:utf8) mapped+=byteMap[b].toUtf8().toStdString();
+        std::vector<size_t> ids;
+        size_t pos=0;
+        while(pos<mapped.size() && ids.size()<maxTokens){
+            size_t len=std::min(maxTokenLen,mapped.size()-pos);
+            bool matched=false;
+            for(;len>=1;--len){
+                auto it=vocab.find(mapped.substr(pos,len));
+                if(it!=vocab.end()){
+                    ids.push_back(it->second);
+                    pos+=len;
+                    matched=true;
+                    break;
+                }
+            }
+            if(!matched) ++pos;
+        }
+        return ids;
+    }
+};
 }
 
 struct Engine::Impl {
@@ -397,34 +496,11 @@ struct Engine::Impl {
     Spectrum mel;
     QCache<QString,QString> cache{512};
     QList<std::pair<QString,QString>> userTerms;
-    QDateTime glossaryMtime;
+    PromptEncoder promptEnc;
     void reloadGlossary() {
-        const QString path=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/glossary.txt";
-        QFileInfo info(path);
-        if(!info.exists()){
-            if(!userTerms.isEmpty()){userTerms.clear();cache.clear();}
-            glossaryMtime=QDateTime();
-            return;
-        }
-        if(info.lastModified()==glossaryMtime) return;
-        glossaryMtime=info.lastModified();
-        userTerms.clear();
-        QFile f(path);
-        if(f.open(QIODevice::ReadOnly|QIODevice::Text)){
-            QTextStream in(&f);
-            in.setEncoding(QStringConverter::Utf8);
-            while(!in.atEnd()){
-                auto line=in.readLine().trimmed();
-                if(line.isEmpty() || line.startsWith('#')) continue;
-                int eq=line.indexOf('=');
-                if(eq>0){
-                    auto en=line.left(eq).trimmed();
-                    auto zh=line.mid(eq+1).trimmed();
-                    if(!en.isEmpty() && !zh.isEmpty()) userTerms.push_back({en,zh});
-                }
-            }
-        }
-        cache.clear();
+        bool changed=false;
+        userTerms=loadSharedUserTerms(&changed);
+        if(changed) cache.clear();
     }
     void prepareText() {
         if(translator) return;
@@ -474,6 +550,32 @@ void Engine::setAccel(AccelMode mode){
 }
 QString Engine::activeDevice() const { return impl->activeDeviceLabel; }
 
+QList<std::pair<QString,QString>> Engine::matchingTerms(const QString& text){
+    QList<std::pair<QString,QString>> hits;
+    if(text.trimmed().isEmpty()) return hits;
+    const auto user=loadSharedUserTerms();
+    auto scan=[&](const auto& list){
+        for(const auto& [en,zh]:list){
+            QRegularExpression re("\\b"+QRegularExpression::escape(en)+"\\b",QRegularExpression::CaseInsensitiveOption);
+            if(re.match(text).hasMatch()) hits.push_back({en,zh});
+            if(hits.size()>=12) return;
+        }
+    };
+    scan(user);
+    if(hits.size()<12) scan(builtinTerms);
+    return hits;
+}
+
+QStringList Engine::glossaryPromptWords(int limit){
+    QStringList out;
+    const auto user=loadSharedUserTerms();
+    for(const auto& [en,_]:user){
+        if(!en.isEmpty()) out<<en;
+        if(out.size()>=limit) return out;
+    }
+    return out;
+}
+
 void Engine::prepareSpeech(bool precise) {
     if(!impl->speech || precise!=impl->precise) {
         impl->speech.reset();
@@ -502,13 +604,14 @@ void Engine::prepareSpeech(bool precise) {
             impl->activeSpeechDev=ct::Device::CPU;
             impl->activeDeviceLabel="CPU (INT8)";
         }
+        impl->promptEnc.ensureLoaded(QString::fromStdString(modelPath)+"/vocabulary.txt");
         impl->precise=precise;
     }
     // Pre-warm NMT translator on session start so the very first spoken clause has zero ~0.8 s cold start.
     impl->prepareText();
 }
 
-QString Engine::recognize(std::span<const float> samples,bool final) {
+QString Engine::recognize(std::span<const float> samples,bool final,const QString& promptHint) {
     if(!impl->speech || samples.empty() || samples.size()>rate*25) return {};
     float peak=0;
     for(const float x:samples) peak=std::max(peak,std::abs(x));
@@ -531,8 +634,21 @@ QString Engine::recognize(std::span<const float> samples,bool final) {
     opts.return_scores=opts.return_no_speech_prob=true;
     opts.no_repeat_ngram_size=final?5:4;
 
+    // Optional Whisper initial_prompt (<|startofprev|> ... <|startoftranscript|> <|notimestamps|>)
+    // Only apply on clips >= 1.0 s to avoid hallucinations on tiny noise bursts.
+    std::vector<size_t> promptIds;
+    if(samples.size()>=size_t(rate) && !promptHint.trimmed().isEmpty()){
+        auto ctxIds=impl->promptEnc.encode(promptHint,40);
+        if(!ctxIds.empty()){
+            promptIds.push_back(50360);
+            promptIds.insert(promptIds.end(),ctxIds.begin(),ctxIds.end());
+        }
+    }
+    promptIds.push_back(50257);
+    promptIds.push_back(50362);
+
     static const bool debugSpeech=qEnvironmentVariableIsSet("YIBAN_DEBUG_SPEECH");
-    auto r=impl->speech->generate(mel,std::vector<std::vector<size_t>>{{50257,50362}},opts)[0].get();
+    auto r=impl->speech->generate(mel,std::vector<std::vector<size_t>>{promptIds},opts)[0].get();
     if(r.sequences.empty() || r.scores.empty() || r.sequences.front().empty()){
         if(debugSpeech) std::cerr<<"[speech] drop=empty dur="<<(double(samples.size())/rate)<<std::endl;
         return {};

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "译伴同频 · 0延迟字幕直读",
-  "version": "2.5.1",
-  "description": "直读 YouTube / TED / B站 / HTML5 视频字幕轨道，通过本机 127.0.0.1:18432 与译伴 0 延迟同频双语显示（可选开关，不强制）。",
+  "version": "2.6.0",
+  "description": "直读 YouTube / B站 / TED / Coursera / HTML5 视频整轨字幕并按倍速提前预译，通过本机 127.0.0.1:18432 与译伴 0 延迟同频双语显示。",
   "permissions": ["storage", "activeTab"],
   "host_permissions": [
     "http://127.0.0.1:18432/*",
@@ -10,6 +10,8 @@
     "https://*.youtube.com/*",
     "https://www.ted.com/*",
     "https://www.bilibili.com/*",
+    "https://api.bilibili.com/*",
+    "https://*.hdslb.com/*",
     "https://www.coursera.org/*"
   ],
   "background": {

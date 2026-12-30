@@ -1,5 +1,6 @@
 #include "panel.h"
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QClipboard>
 #include <QUrl>
@@ -48,7 +49,8 @@ QComboBox* combo(QWidget* parent,QRect box){
 Panel::Panel():
     QWidget(nullptr,Qt::Window|Qt::FramelessWindowHint|Qt::WindowMinimizeButtonHint),
     prefs(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/preferences.ini",QSettings::IniFormat),
-    lake("assets/lake.png"),jobs([this](int token,QString text){fail(token,text);}) {
+    lake("assets/lake.png"),jobs([this](int token,QString text){fail(token,text);}),
+    bridgeJobs([](int,QString){}) {
     setAttribute(Qt::WA_TranslucentBackground);
     setMinimumSize(540,360);
     resize(std::max(540,prefs.value("window/width",608).toInt()),
@@ -67,6 +69,8 @@ Panel::Panel():
     const QString em=prefs.value("engine/mode","auto").toString();
     engineMode.store(em=="audio"?EngineMode::AudioOnly:(em=="web"?EngineMode::WebOnly:EngineMode::Auto),std::memory_order_relaxed);
     accelMode.store(prefs.value("engine/accel","auto").toString()=="cpu"?AccelMode::CpuOnly:AccelMode::Auto,std::memory_order_relaxed);
+    llmForText.store(prefs.value("engine/llmForText",false).toBool(),std::memory_order_relaxed);
+    preferredLlmModel=prefs.value("engine/llmModel","").toString();
     const QString tk=prefs.value("engine/translator",LocalLlmServer::available()?"local_llm":"argos").toString();
     auto kind=tk=="custom"?TranslatorKind::CustomApi:(tk=="argos"?TranslatorKind::LocalArgos:TranslatorKind::LocalLlm);
     if(kind==TranslatorKind::LocalLlm && !LocalLlmServer::available()) kind=TranslatorKind::LocalArgos;
@@ -75,9 +79,13 @@ Panel::Panel():
         std::lock_guard g(cfgLock);
         onlineCfg.enabled=prefs.value("online/enabled",false).toBool();
         onlineCfg.baseUrl=prefs.value("online/baseUrl","https://api.deepseek.com/v1").toString();
-        onlineCfg.apiKey=prefs.value("online/apiKey","").toString();
+        const QString encKey=prefs.value("online/apiKeyEnc","").toString();
+        onlineCfg.apiKey=encKey.isEmpty()?prefs.value("online/apiKey","").toString():unprotectSecret(encKey);
         onlineCfg.model=prefs.value("online/model","deepseek-chat").toString();
     }
+    const QString hkKeys[4]={"hotkeys/video","hotkeys/web","hotkeys/pause","hotkeys/stop"};
+    const QString hkDef[4]={"Ctrl+F8","Ctrl+F9","Ctrl+F10","Ctrl+F11"};
+    for(int k=0;k<4;++k) hotkeySeqs[k]=prefs.value(hkKeys[k],hkDef[k]).toString().trimmed();
     styles[0].clickThrough=false;
     if(prefs.contains("video/posX") && prefs.contains("video/posY")){
         styles[0].hasSavedPos=true;
@@ -93,9 +101,9 @@ Panel::Panel():
         tabSlide=v.toFloat();
         update();
     });
-    for(int k=0;k<4;k++)
-        hotkeys[k]=RegisterHotKey(reinterpret_cast<HWND>(winId()),430+k,MOD_NOREPEAT|MOD_CONTROL,VK_F8+k);
+    localLlm.setPreferredModel(preferredLlmModel);
     layoutPanel();
+    registerHotkeys(false);
     setupBridge();
     syncLocalLlm();
     qApp->installEventFilter(this);
@@ -123,11 +131,11 @@ Panel::Panel():
         if((live && display==screen) || !pads.empty()) stop();
     });
     tray.setIcon(windowIcon());
-    tray.setToolTip("译伴 2.5.1 · 纯本地双引擎同频翻译");
+    tray.setToolTip("译伴 2.6.0 · 纯本地双引擎同频翻译");
     menu.addAction("返回主窗口",this,[this]{activateSession();});
-    menu.addAction("视频翻译    Ctrl + F8",this,[this]{videoKey();});
-    menu.addAction("框选网页    Ctrl + F9",this,[this]{selectArea();});
-    menu.addAction("暂停 / 继续    Ctrl + F10",this,[this]{pause();});
+    hotkeyMenuActs[0]=menu.addAction("视频翻译    "+formatHotkeyDisplay(hotkeySeqs[0]),this,[this]{videoKey();});
+    hotkeyMenuActs[1]=menu.addAction("框选网页    "+formatHotkeyDisplay(hotkeySeqs[1]),this,[this]{selectArea();});
+    hotkeyMenuActs[2]=menu.addAction("暂停 / 继续    "+formatHotkeyDisplay(hotkeySeqs[2]),this,[this]{pause();});
     throughAction=menu.addAction("字幕鼠标穿透",this,[this]{
         styles[0].clickThrough=!styles[0].clickThrough;
         if(floating && mode==Video) floating->syncToggles();
@@ -154,9 +162,9 @@ Panel::Panel():
     });
     tray.show();
     QStringList conflicts;
-    for(int k=0;k<4;++k)if(!hotkeys[k]) conflicts<<QString("Ctrl + F%1").arg(k+8);
+    for(int k=0;k<4;++k)if(!hotkeySeqs[k].isEmpty() && !hotkeys[k]) conflicts<<formatHotkeyDisplay(hotkeySeqs[k]);
     if(!conflicts.empty()) QTimer::singleShot(700,this,[this,conflicts]{
-        tray.showMessage("部分快捷键已被占用",conflicts.join("、")+"，可使用窗口按钮操作。");
+        tray.showMessage("部分快捷键已被占用",conflicts.join("、")+"，可在「引擎设置」中修改。");
     });
 }
 Panel::~Panel(){
@@ -169,10 +177,10 @@ void Panel::layoutPanel(){
     logo->setPixmap(QIcon("assets/logo.png").pixmap(QSize(40,40),devicePixelRatioF()));
     label(this,{72,11,58,46},"译伴",23,ink,true);
     label(this,{127,13,140,43},"实时翻译",13,muted);
-    label(this,{199,21,54,28},"2.5.1",12,purple,true);
+    label(this,{199,21,54,28},"2.6.0",12,purple,true);
     button(this,{417,17,34,34},"","history","本次记录",[this]{showHistory();});
     button(this,{456,17,34,34},"","help","快速上手",[]{
-        QDesktopServices::openUrl(QUrl::fromLocalFile(QDir::current().absoluteFilePath("快速上手.html")));
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QCoreApplication::applicationDirPath()+"/快速上手.html"));
     });
     button(this,{511,17,34,34},"","min","最小化",[this]{showMinimized();});
     button(this,{550,17,34,34},"","close","退出",[this]{close();});
@@ -364,7 +372,7 @@ void Panel::switchTo(Mode page){
     run->setAccessibleName(actionNames[page]);
     run->setIcon(icon(page==Video?"play":tabIcons[page],"white"));
     keyHint->setVisible(page!=Text && hotkeys[page]);
-    keyHint->setText(page==Web?"Ctrl + F9":"Ctrl + F8");
+    keyHint->setText(formatHotkeyDisplay(hotkeySeqs[page]));
     hint->setText(tips[page]);
     updateControls();
     resizeEvent(nullptr);
@@ -433,7 +441,7 @@ void Panel::resizeEvent(QResizeEvent*){
         b->move(b->property("headerX").toInt()+dx,17);
     }
     for(auto l:findChildren<QLabel*>(QString(),Qt::FindDirectChildrenOnly)){
-        if(l->text()=="2.5.1")l->setVisible(width()>=465);
+        if(l->text()=="2.6.0")l->setVisible(width()>=465);
         if(l->text()=="实时翻译")l->setVisible(width()>=425);
     }
     bodyScroll->setGeometry(25,125,width()-50,std::max(30,403+delta));
@@ -508,13 +516,18 @@ void Panel::save(){
     prefs.setValue("window/excludeCapture",mainExcludeCapture);
     prefs.setValue("engine/mode",engineMode.load()==EngineMode::AudioOnly?"audio":(engineMode.load()==EngineMode::WebOnly?"web":"auto"));
     prefs.setValue("engine/accel",accelMode.load()==AccelMode::CpuOnly?"cpu":"auto");
+    prefs.setValue("engine/llmForText",llmForText.load());
+    prefs.setValue("engine/llmModel",preferredLlmModel);
+    const QString hkKeys[4]={"hotkeys/video","hotkeys/web","hotkeys/pause","hotkeys/stop"};
+    for(int k=0;k<4;++k) prefs.setValue(hkKeys[k],hotkeySeqs[k]);
     const auto tk=translatorKind.load();
     prefs.setValue("engine/translator",tk==TranslatorKind::CustomApi?"custom":(tk==TranslatorKind::LocalArgos?"argos":"local_llm"));
     {
         std::lock_guard g(cfgLock);
         prefs.setValue("online/enabled",onlineCfg.enabled);
         prefs.setValue("online/baseUrl",onlineCfg.baseUrl);
-        prefs.setValue("online/apiKey",onlineCfg.apiKey);
+        prefs.setValue("online/apiKeyEnc",protectSecret(onlineCfg.apiKey));
+        prefs.remove("online/apiKey");
         prefs.setValue("online/model",onlineCfg.model);
     }
     skipDrafts.store(styles[0].finalOnly,std::memory_order_relaxed);

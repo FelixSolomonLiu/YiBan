@@ -1,14 +1,24 @@
 ﻿; Build with Inno Setup 6 (Unicode). No elevated privileges are required.
-#define Version "2.5.1"
+; Pass /DLite=1 to build the GitHub-uploadable Lite installer (excludes cuda/ and llm/).
+#define Version "2.6.0"
+#ifndef Lite
+#define Lite 0
+#endif
 [Setup]
 AppId=FelixSolomonLiu.YiBan.Native
-AppName=译伴 2.5.1
+#if Lite
+AppName=译伴 2.6.0 轻量版
+OutputBaseFilename=YiBan-{#Version}-Windows-x64-Lite-Setup
+#else
+AppName=译伴 2.6.0
+OutputBaseFilename=YiBan-{#Version}-Windows-x64-Setup
+#endif
 AppVersion={#Version}
 AppPublisher=FelixSolomonLiu
 AppPublisherURL=https://github.com/FelixSolomonLiu/YiBan
 AppSupportURL=https://github.com/FelixSolomonLiu/YiBan/issues
 DefaultDirName={localappdata}\Programs\YiBan2
-DefaultGroupName=译伴 2.5
+DefaultGroupName=译伴 2.6
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -17,7 +27,6 @@ DisableProgramGroupPage=yes
 DisableDirPage=no
 DisableReadyPage=no
 OutputDir=..\dist
-OutputBaseFilename=YiBan-{#Version}-Windows-x64-Setup
 SetupIconFile=..\assets\brand.ico
 UninstallDisplayIcon={app}\译伴.exe
 Uninstallable=not Portable
@@ -32,12 +41,16 @@ RestartApplications=no
 Name: desktopicon; Description: "在桌面创建译伴快捷方式"; Check: not Portable
 
 [Files]
+#if Lite
+Source: "..\build\YiBan\*"; DestDir: "{app}"; Excludes: "llm\*,cuda\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+#else
 Source: "..\build\YiBan\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 
 [Icons]
-Name: "{group}\译伴 2.5"; Filename: "{app}\译伴.exe"; Check: not Portable
+Name: "{group}\译伴 2.6"; Filename: "{app}\译伴.exe"; Check: not Portable
 Name: "{group}\快速上手"; Filename: "{app}\快速上手.html"; Check: not Portable
-Name: "{userdesktop}\译伴 2.5"; Filename: "{app}\译伴.exe"; Tasks: desktopicon; Check: not Portable
+Name: "{userdesktop}\译伴 2.6"; Filename: "{app}\译伴.exe"; Tasks: desktopicon; Check: not Portable
 
 [Run]
 Filename: "{app}\译伴.exe"; Description: "打开译伴"; Flags: postinstall nowait skipifsilent

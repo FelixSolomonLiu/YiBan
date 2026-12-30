@@ -1,9 +1,17 @@
 #include "panel.h"
 #include <QApplication>
+#include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QClipboard>
 #include <QFileDialog>
 #include <QFile>
 #include <QFileInfo>
+#include <QKeySequenceEdit>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QProcess>
+#include <QProgressBar>
 #include <QRegularExpression>
 #include <QStyle>
 #include <QTextStream>
@@ -129,6 +137,32 @@ void Panel::importTextFile(QString path){
     source->setPlainText(text);
     hint->setText("已导入 "+QFileInfo(path).fileName());
 }
+void Panel::registerHotkeys(bool notifyConflicts){
+    for(int k=0;k<4;++k){
+        if(hotkeys[k]){
+            UnregisterHotKey(reinterpret_cast<HWND>(winId()),430+k);
+            hotkeys[k]=false;
+        }
+        unsigned mods=0,vk=0;
+        if(!hotkeySeqs[k].isEmpty() && parseHotkey(hotkeySeqs[k],mods,vk))
+            hotkeys[k]=RegisterHotKey(reinterpret_cast<HWND>(winId()),430+k,mods,vk);
+    }
+    const QString labels[3]={"视频翻译    ","框选网页    ","暂停 / 继续    "};
+    for(int k=0;k<3;++k){
+        if(hotkeyMenuActs[k])
+            hotkeyMenuActs[k]->setText(labels[k]+formatHotkeyDisplay(hotkeySeqs[k]));
+    }
+    if(keyHint && mode!=Text){
+        keyHint->setVisible(hotkeys[mode]);
+        keyHint->setText(formatHotkeyDisplay(hotkeySeqs[mode]));
+    }
+    if(notifyConflicts){
+        QStringList bad;
+        for(int k=0;k<4;++k) if(!hotkeySeqs[k].isEmpty() && !hotkeys[k]) bad<<formatHotkeyDisplay(hotkeySeqs[k]);
+        if(!bad.isEmpty())
+            tray.showMessage("部分快捷键已被占用",bad.join("、")+"，可更换组合键。");
+    }
+}
 void Panel::refreshDevHint(){
     if(!devHintLabel) return;
     const auto threads=std::max(1u,std::thread::hardware_concurrency());
@@ -138,8 +172,8 @@ void Panel::refreshDevHint(){
     QString txt;
     if(gpuOk && accel==AccelMode::Auto){
         if(tk==TranslatorKind::LocalLlm){
-            const QString m=QFileInfo(LocalLlmServer::findModel()).baseName();
-            txt=m.isEmpty()?QString("GPU 就绪 · 本地大模型"):QString("GPU · %1").arg(m.left(20));
+            const QString m=QFileInfo(LocalLlmServer::findModel(preferredLlmModel)).baseName();
+            txt=m.isEmpty()?QString("GPU 就绪 · 本地大模型"):QString("GPU · %1").arg(m.left(18));
         }else if(tk==TranslatorKind::CustomApi){
             txt="GPU 听写 · 自定义 API";
         }else{
@@ -150,11 +184,14 @@ void Panel::refreshDevHint(){
             ?QString("CPU %1 线程 · 本地大模型").arg(threads)
             :QString("本机 %1 线程 · 双引擎可选").arg(threads);
     }
+    if(llmForText.load(std::memory_order_relaxed) && tk!=TranslatorKind::LocalArgos)
+        txt+=" · 文/图润色";
     devHintLabel->setText(txt);
 }
-void Panel::syncLocalLlm(){
+void Panel::syncLocalLlm(bool forceRestart){
+    localLlm.setPreferredModel(preferredLlmModel);
     if(translatorKind.load(std::memory_order_relaxed)==TranslatorKind::LocalLlm && LocalLlmServer::available()){
-        localLlm.start(18433);
+        if(forceRestart || !localLlm.isRunning()) localLlm.start(18433);
     }else{
         localLlm.stop();
     }
@@ -209,7 +246,7 @@ void Panel::setupBridge(){
             lastWebCueEn.clear();
         },
         [this](QStringList lines,std::function<void(QStringList)> reply){
-            // RAII guard ensures HTTP callers NEVER hang 15s if jobs.cancel() drops this queued task.
+            // Dedicated bridgeJobs worker prevents contention with live audio/OCR and is never cleared by jobs.cancel().
             struct ReplyGuard {
                 Panel* owner=nullptr;
                 std::function<void(QStringList)> fn;
@@ -224,24 +261,42 @@ void Panel::setupBridge(){
             auto guard=std::make_shared<ReplyGuard>();
             guard->owner=this;
             guard->fn=std::move(reply);
-            const int token=jobs.current();
+            const int token=bridgeJobs.current();
             auto tcfg=activeTranslatorConfig();
             const bool isLocalLlm=(translatorKind.load(std::memory_order_relaxed)==TranslatorKind::LocalLlm);
-            jobs.push(token,Jobs::Control,[lines=std::move(lines),guard,tcfg,isLocalLlm,this](Jobs::Context& ctx){
+            bridgeJobs.push(token,Jobs::Control,[lines=std::move(lines),guard,tcfg,isLocalLlm,this](Jobs::Context& ctx){
                 QStringList out;out.reserve(int(lines.size()));
                 bool useLlm=tcfg.enabled;
-                if(useLlm && isLocalLlm && !localLlm.probeReady()) useLlm=false;
-                for(const auto& line:lines){
-                    QString zh;
-                    if(useLlm){
-                        zh=translateOnline(tcfg,line,true,2500);
-                        if(zh.isEmpty() && isLocalLlm){
+                if(useLlm && isLocalLlm && !localLlm.isReady()) useLlm=false;
+                if(useLlm){
+                    const auto terms=Engine::matchingTerms(lines.join(' '));
+                    QStringList batchOut=translateOnlineBatch(tcfg,lines,true,18000,terms);
+                    if(batchOut.size()==lines.size()){
+                        out=std::move(batchOut);
+                    }else{
+                        // If local llama-server died mid-call, trip circuit breaker immediately instead of stalling per line.
+                        if(isLocalLlm && !localLlm.probeReady()){
                             localLlm.markFailed();
                             useLlm=false;
                         }
+                        QString prevEn,prevZh;
+                        for(const auto& line:lines){
+                            QString zh;
+                            if(useLlm){
+                                PromptContext pc{prevEn,prevZh,Engine::matchingTerms(line)};
+                                zh=translateOnline(tcfg,line,true,3000,pc);
+                                if(zh.isEmpty() && isLocalLlm){
+                                    localLlm.markFailed();
+                                    useLlm=false;
+                                }
+                            }
+                            if(zh.isEmpty()) zh=ctx.engine.sentence(line,false,true);
+                            prevEn=line; prevZh=zh;
+                            out<<zh;
+                        }
                     }
-                    if(zh.isEmpty()) zh=ctx.engine.sentence(line,false,true);
-                    out<<zh;
+                }else{
+                    for(const auto& line:lines) out<<ctx.engine.sentence(line,false,true);
                 }
                 guard->sent=true;
                 auto f=std::move(guard->fn);
@@ -255,14 +310,186 @@ void Panel::setupBridge(){
     );
     bridge.start(18432);
 }
+void Panel::openDownloader(){
+    struct PackItem {
+        QString key, title, desc, url, destRel, sha256;
+        bool isCudaWheel=false;
+        qint64 approxMb=0;
+    };
+    const QList<PackItem> packs={
+        {"cuda","NVIDIA CUDA 12.1 加速包","让 GTX/RTX 显卡推理 Whisper 提速 3–4×（清华镜像）",
+         "https://pypi.tuna.tsinghua.edu.cn/packages/c5/ef/32a375b74bea706c93deea5613552f7c9104f961b21df423f5887eca713b/nvidia_cublas_cu12-12.1.3.1-py3-none-win_amd64.whl",
+         "cuda/nvidia_cublas_cu12-12.1.3.1-py3-none-win_amd64.whl",
+         "2b964d60e8cf11b5e1073d179d85fa340c120e99b3067558f3cf98dd69d02906",true,420},
+        {"qwen15","Qwen2.5-1.5B-Instruct (Q4_K_M)","轻量极速本地大模型，显存需求更低（ModelScope）",
+         "https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/master/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+         "llm/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+         "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",false,1065},
+        {"qwen3","Qwen2.5-3B-Instruct (Q4_K_M)","均衡推荐：口语更地道，100% 离线（ModelScope）",
+         "https://modelscope.cn/models/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/master/qwen2.5-3b-instruct-q4_k_m.gguf",
+         "llm/qwen2.5-3b-instruct-q4_k_m.gguf",
+         "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d",false,2007}
+    };
+
+    QDialog dlg(this);
+    dlg.setWindowTitle("译伴 · 组件下载（支持断点续传与 SHA-256 校验）");
+    dlg.setStyleSheet("QDialog{background:#f5f6fe;color:#1d2a49;}QPushButton{background:#594df1;color:white;border:0;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;}QPushButton#sec{background:#e7eaf7;color:#39486b;}QProgressBar{border:1px solid #d5dcf2;border-radius:6px;background:white;text-align:center;height:18px;}QProgressBar::chunk{background:#594df1;border-radius:5px;}");
+    dlg.resize(560,360);
+    auto* lay=new QVBoxLayout(&dlg);
+    const QString appDir=QCoreApplication::applicationDirPath();
+    auto* status=new QLabel("选择要下载的可选组件；所有文件下载后均自动校验 SHA-256。\n注：使用本地大模型需同时具备 llm\\llama-server.exe 运行库。");
+    status->setWordWrap(true);
+    status->setStyleSheet("font-size:12px;color:#52607d;");
+    lay->addWidget(status);
+
+    auto* bar=new QProgressBar;
+    bar->setRange(0,100);bar->setValue(0);
+    auto* cancelBtn=new QPushButton("停止当前下载");
+    cancelBtn->setObjectName("sec");cancelBtn->setEnabled(false);
+
+    QNetworkAccessManager mgr;
+    QPointer<QNetworkReply> activeReply;
+    QFile outFile;
+    QElapsedTimer speedTimer;
+    qint64 startBytes=0;
+    QList<QPushButton*> dlBtns;
+
+    auto setBusy=[&](bool busy){
+        for(auto* b:dlBtns) b->setEnabled(!busy);
+        cancelBtn->setEnabled(busy);
+    };
+    connect(cancelBtn,&QPushButton::clicked,&dlg,[&]{
+        if(activeReply) activeReply->abort();
+    });
+
+    for(const auto& pk:packs){
+        auto* card=new QWidget;
+        card->setStyleSheet("background:white;border:1px solid #dfe4f4;border-radius:10px;");
+        auto* hl=new QHBoxLayout(card);
+        hl->setContentsMargins(12,9,12,9);
+        const QString fullDst=appDir+"/"+pk.destRel;
+        const bool installed=pk.isCudaWheel?QFileInfo::exists(appDir+"/cuda/cublas64_12.dll"):QFileInfo::exists(fullDst);
+        auto* info=new QLabel(QString("<b>%1</b> · ~%2 MB<br/><span style='color:#64748b;font-size:11.5px;'>%3</span>").arg(pk.title).arg(pk.approxMb).arg(pk.desc));
+        info->setStyleSheet("border:0;background:transparent;");
+        auto* btn=new QPushButton(installed?"已安装 · 重下":"下载");
+        dlBtns.push_back(btn);
+        hl->addWidget(info,1);
+        hl->addWidget(btn);
+        lay->addWidget(card);
+
+        connect(btn,&QPushButton::clicked,&dlg,[&,pk,fullDst,btn]{
+            const QString partPath=fullDst+".part";
+            QDir().mkpath(QFileInfo(fullDst).absolutePath());
+            startBytes=QFileInfo(partPath).exists()?QFileInfo(partPath).size():0;
+            outFile.setFileName(partPath);
+            if(!outFile.open(startBytes>0?(QIODevice::WriteOnly|QIODevice::Append):QIODevice::WriteOnly)){
+                status->setText("无法写入目标目录："+partPath);return;
+            }
+            QNetworkRequest req(QUrl(pk.url));
+            req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::NoLessSafeRedirectPolicy);
+            req.setRawHeader("User-Agent","YiBan/2.6.0");
+            if(startBytes>0) req.setRawHeader("Range",QString("bytes=%1-").arg(startBytes).toUtf8());
+            setBusy(true);
+            bar->setValue(0);
+            speedTimer.restart();
+            status->setText("正在连接下载 "+pk.title+"…");
+            bool checkedStatus=false;
+            activeReply=mgr.get(req);
+            QObject::connect(activeReply,&QNetworkReply::readyRead,&dlg,[&,checkedStatus]() mutable {
+                if(!activeReply) return;
+                if(!checkedStatus){
+                    checkedStatus=true;
+                    const int code=activeReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                    if(code==200 && startBytes>0){
+                        outFile.close();
+                        startBytes=0;
+                        outFile.open(QIODevice::WriteOnly|QIODevice::Truncate);
+                    }
+                }
+                outFile.write(activeReply->readAll());
+            });
+            QObject::connect(activeReply,&QNetworkReply::downloadProgress,&dlg,[&](qint64 got,qint64 total){
+                const qint64 done=startBytes+got;
+                const qint64 full=total>0?(startBytes+total):(pk.approxMb*1024*1024);
+                const int pct=full>0?int(std::min<qint64>(99,done*100/full)):0;
+                bar->setValue(pct);
+                const double sec=std::max(0.2,speedTimer.elapsed()/1000.0);
+                const double mbps=(got/1048576.0)/sec;
+                status->setText(QString("下载中 %1 / %2 MB（%3 MB/s）").arg(done/1048576).arg(full/1048576).arg(mbps,0,'f',1));
+            });
+            QObject::connect(activeReply,&QNetworkReply::finished,&dlg,[&,pk,fullDst,partPath,btn]{
+                auto* r=activeReply.data();
+                outFile.flush();outFile.close();
+                const int httpCode=r?r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt():0;
+                if(httpCode==416) QFile::remove(partPath);
+                if(!r || r->error()!=QNetworkReply::NoError){
+                    const QString err=r?r->errorString():"已取消";
+                    if(r) r->deleteLater();
+                    setBusy(false);
+                    status->setText(httpCode==416
+                        ?"远端分片已过期，已重置，请重新点击下载。"
+                        :"下载暂停/失败："+err+"（已保留 .part 文件支持断点续传）");
+                    return;
+                }
+                r->deleteLater();
+                status->setText("正在校验 SHA-256…");
+                qApp->processEvents();
+                QCryptographicHash hash(QCryptographicHash::Sha256);
+                QFile vf(partPath);
+                if(!vf.open(QIODevice::ReadOnly) || !hash.addData(&vf)){
+                    setBusy(false);status->setText("无法读取校验文件。");return;
+                }
+                vf.close();
+                const QString actual=QString::fromLatin1(hash.result().toHex()).toLower();
+                if(actual!=pk.sha256){
+                    QFile::remove(partPath);
+                    setBusy(false);
+                    status->setText("SHA-256 校验失败，已删除损坏分片，请重试。");
+                    return;
+                }
+                QFile::remove(fullDst);
+                QFile::rename(partPath,fullDst);
+                if(pk.isCudaWheel){
+                    status->setText("正在解压 CUDA cuBLAS 运行库…");
+                    qApp->processEvents();
+                    const QString tmpDir=appDir+"/cuda/_extract";
+                    QDir(tmpDir).removeRecursively();
+                    QDir().mkpath(tmpDir);
+                    QProcess tar;
+                    tar.start("tar.exe",{"-xf",fullDst,"-C",tmpDir});
+                    tar.waitForFinished(60000);
+                    const QString binDir=tmpDir+"/nvidia/cublas/bin";
+                    for(const QString& dll:QDir(binDir).entryList({"*.dll"},QDir::Files)){
+                        QFile::remove(appDir+"/cuda/"+dll);
+                        QFile::copy(binDir+"/"+dll,appDir+"/cuda/"+dll);
+                    }
+                    QDir(tmpDir).removeRecursively();
+                    QFile::remove(fullDst);
+                }
+                bar->setValue(100);
+                btn->setText("已安装 · 重下");
+                setBusy(false);
+                status->setText("✅ "+pk.title+" 安装完成并校验通过！");
+                refreshDevHint();
+            });
+        });
+    }
+    lay->addWidget(bar);
+    auto* foot=new QHBoxLayout;
+    foot->addWidget(status,1);
+    foot->addWidget(cancelBtn);
+    lay->addLayout(foot);
+    dlg.exec();
+    if(activeReply) activeReply->abort();
+}
 void Panel::openSettings(){
     QDialog dlg(this);
-    dlg.setWindowTitle("译伴 · 引擎与加速设置");
-    dlg.setStyleSheet("QDialog{background:#f5f6fe;color:#1d2a49;}QComboBox,QLineEdit{background:white;border:1px solid #d7ddf0;border-radius:8px;padding:6px 9px;font-size:13px;}QCheckBox{font-size:13px;color:#1d2a49;}QPushButton{background:#594df1;color:white;border:0;border-radius:8px;padding:7px 14px;font-size:13px;font-weight:600;}QPushButton#sec{background:#e7eaf7;color:#39486b;}");
-    dlg.resize(520,440);
+    dlg.setWindowTitle("译伴 · 引擎、热键与加速设置");
+    dlg.setStyleSheet("QDialog{background:#f5f6fe;color:#1d2a49;}QComboBox,QLineEdit,QKeySequenceEdit{background:white;border:1px solid #d7ddf0;border-radius:8px;padding:6px 9px;font-size:13px;}QCheckBox{font-size:12.5px;color:#1d2a49;}QPushButton{background:#594df1;color:white;border:0;border-radius:8px;padding:7px 14px;font-size:13px;font-weight:600;}QPushButton#sec{background:#e7eaf7;color:#39486b;}");
+    dlg.resize(560,620);
     auto* lay=new QVBoxLayout(&dlg);
     auto* form=new QFormLayout;
-    form->setSpacing(10);
+    form->setSpacing(9);
 
     auto* modeBox=new QComboBox;
     modeBox->addItem("自动切换（有字幕网页 0 延迟直读，无字幕自动切音频）","auto");
@@ -279,7 +506,7 @@ void Panel::openSettings(){
     form->addRow("硬件加速",accelBox);
 
     const bool hasCuda=Engine::cudaReady();
-    const bool llmReady=localLlm.probeReady();
+    const bool llmReady=localLlm.isReady();
     QString statusMsg=hasCuda?"✅ 已检测到 NVIDIA GPU 且 CUDA cuBLAS 就绪":"ℹ️ 未检测到 CUDA 运行库，当前使用 CPU（INT8）";
     if(LocalLlmServer::available()){
         statusMsg+=llmReady?" · 本地大模型已就绪":(localLlm.isRunning()?" · 本地大模型加载中":" · 本地大模型未启动");
@@ -294,28 +521,53 @@ void Panel::openSettings(){
     transBox->addItem(llmAvail?"本地大模型 Qwen2.5（地道口语，100% 离线，推荐）":"本地大模型（未检测到 llm 目录）","local_llm");
     transBox->addItem("本地轻量 Argos（低内存，100% 离线）","argos");
     transBox->addItem("自定义 OpenAI 兼容 API（可选）","custom");
-    transBox->setToolTip("视频与网页同频字幕可使用本地大模型；长文档文本页与框选 OCR 保持轻量 Argos 以保证秒出。");
     const auto curTk=translatorKind.load(std::memory_order_relaxed);
     transBox->setCurrentIndex(curTk==TranslatorKind::CustomApi?2:(curTk==TranslatorKind::LocalArgos?1:0));
+    form->addRow("译文引擎",transBox);
+
+    auto* llmModelBox=new QComboBox;
+    const QStringList models=LocalLlmServer::availableModels();
+    if(models.isEmpty()){
+        llmModelBox->addItem("未检测到 .gguf 模型",QString());
+        llmModelBox->setEnabled(false);
+    }else{
+        for(const auto& m:models) llmModelBox->addItem(m,m);
+        int idx=llmModelBox->findData(preferredLlmModel);
+        if(idx>=0) llmModelBox->setCurrentIndex(idx);
+    }
+    form->addRow("本地模型档位",llmModelBox);
+
+    auto* llmTextCheck=new QCheckBox("文本翻译与网页框选 OCR 也使用本地大模型润色（更自然，稍慢）");
+    llmTextCheck->setChecked(llmForText.load(std::memory_order_relaxed));
+    form->addRow(QString(),llmTextCheck);
+
     OnlineConfig snapCfg;
     {std::lock_guard g(cfgLock);snapCfg=onlineCfg;}
     auto* urlEdit=new QLineEdit(snapCfg.baseUrl);
     urlEdit->setPlaceholderText("https://api.deepseek.com/v1");
     auto* keyEdit=new QLineEdit(snapCfg.apiKey);
     keyEdit->setEchoMode(QLineEdit::Password);
-    keyEdit->setToolTip("仅自定义 API 时使用，明文保存在本地 preferences.ini");
-    keyEdit->setPlaceholderText("仅自定义 API 需要填写");
+    keyEdit->setToolTip("已使用 Windows DPAPI 按当前系统账户加密保存，不以明文写入 preferences.ini");
+    keyEdit->setPlaceholderText("仅自定义 API 需要填写（DPAPI 加密）");
     auto* modelEdit=new QLineEdit(snapCfg.model);
     modelEdit->setPlaceholderText("deepseek-chat");
-    form->addRow("译文引擎",transBox);
     form->addRow("API 地址",urlEdit);
     form->addRow("API Key",keyEdit);
     form->addRow("模型名",modelEdit);
+
+    QKeySequenceEdit* hkEdits[4]{};
+    const char* hkLabels[4]={"视频热键","框选热键","暂停热键","停止热键"};
+    for(int k=0;k<4;++k){
+        hkEdits[k]=new QKeySequenceEdit(QKeySequence::fromString(hotkeySeqs[k],QKeySequence::PortableText));
+        hkEdits[k]->setClearButtonEnabled(true);
+        form->addRow(hkLabels[k],hkEdits[k]);
+    }
     lay->addLayout(form);
 
     auto syncOnlineFields=[&]{
         bool on=transBox->currentData().toString()=="custom";
         urlEdit->setEnabled(on);keyEdit->setEnabled(on);modelEdit->setEnabled(on);
+        llmModelBox->setEnabled(transBox->currentData().toString()=="local_llm" && !models.isEmpty());
     };
     syncOnlineFields();
     connect(transBox,&QComboBox::currentIndexChanged,&dlg,syncOnlineFields);
@@ -323,21 +575,25 @@ void Panel::openSettings(){
     const QString extStatus=bridge.listening()
         ?QString("本地服务已监听 127.0.0.1:%1%2").arg(bridge.port()).arg(webCueActive.load(std::memory_order_relaxed)?" · 已收到网页字幕":" · 等待插件连接")
         :QString("本地服务端口 18432 未启动（可能被占用）");
-    auto* extBox=new QLabel("浏览器 0 延迟插件："+extStatus+"\n安装：Chrome/Edge 打开扩展页 → 开发者模式 → 加载已解压的扩展程序 → 选择「浏览器插件」目录。");
+    auto* extBox=new QLabel("浏览器 0 延迟插件（YouTube / B站 / TED / Coursera / VTT）："+extStatus+"\n安装：Chrome/Edge 打开扩展页 → 开发者模式 → 加载已解压的扩展程序 → 选择「浏览器插件」目录。");
     extBox->setWordWrap(true);
     extBox->setStyleSheet("background:#eef2ff;border:1px solid #d8dff8;border-radius:10px;padding:9px;font-size:12px;color:#334155;");
     lay->addWidget(extBox);
 
     auto* row=new QHBoxLayout;
+    auto* dlBtn=new QPushButton("下载组件");dlBtn->setObjectName("sec");
+    connect(dlBtn,&QPushButton::clicked,&dlg,[this]{openDownloader();});
     auto* openExt=new QPushButton("打开插件目录");openExt->setObjectName("sec");
     connect(openExt,&QPushButton::clicked,&dlg,[]{
-        QString dir=QDir::current().absoluteFilePath("浏览器插件");
+        const QString base=QCoreApplication::applicationDirPath();
+        QString dir=base+"/浏览器插件";
+        if(!QDir(dir).exists()) dir=base+"/../extension";
         if(!QDir(dir).exists()) dir=QDir::current().absoluteFilePath("extension");
         QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
     });
     auto* cancel=new QPushButton("取消");cancel->setObjectName("sec");
     auto* ok=new QPushButton("保存设置");
-    row->addWidget(openExt);row->addStretch();row->addWidget(cancel);row->addWidget(ok);
+    row->addWidget(dlBtn);row->addWidget(openExt);row->addStretch();row->addWidget(cancel);row->addWidget(ok);
     lay->addLayout(row);
     connect(cancel,&QPushButton::clicked,&dlg,&QDialog::reject);
     connect(ok,&QPushButton::clicked,&dlg,&QDialog::accept);
@@ -349,6 +605,10 @@ void Panel::openSettings(){
         auto newTk=tk=="custom"?TranslatorKind::CustomApi:(tk=="argos"?TranslatorKind::LocalArgos:TranslatorKind::LocalLlm);
         if(newTk==TranslatorKind::LocalLlm && !LocalLlmServer::available())
             newTk=TranslatorKind::LocalArgos;
+        const QString newModel=llmModelBox->currentData().toString();
+        const bool modelChanged=(newModel!=preferredLlmModel);
+        preferredLlmModel=newModel;
+        llmForText.store(llmTextCheck->isChecked(),std::memory_order_relaxed);
         engineMode.store(newEm,std::memory_order_relaxed);
         accelMode.store(newAm,std::memory_order_relaxed);
         translatorKind.store(newTk,std::memory_order_relaxed);
@@ -359,14 +619,18 @@ void Panel::openSettings(){
             onlineCfg.apiKey=keyEdit->text().trimmed();
             onlineCfg.model=modelEdit->text().trimmed();
         }
+        for(int k=0;k<4;++k){
+            hotkeySeqs[k]=hkEdits[k]->keySequence().toString(QKeySequence::PortableText).trimmed();
+        }
+        registerHotkeys(true);
         if(newEm==EngineMode::AudioOnly){
             webCueActive.store(false,std::memory_order_relaxed);
             webCueAtMs.store(0,std::memory_order_relaxed);
         }
-        syncLocalLlm();
+        syncLocalLlm(modelChanged);
         jobs.push(jobs.current(),Jobs::Control,[a=newAm](auto& ctx){ctx.engine.setAccel(a);});
         save();
-        if(hint) hint->setText("已保存引擎与加速设置");
+        if(hint) hint->setText("已保存引擎、热键与加速设置");
     }
 }
 void Panel::openGlossary(QString prefillEn){
@@ -783,7 +1047,20 @@ void Panel::streamText(int token,Jobs::Context& ctx,QString text,bool page,int h
     do{
         if(token!=jobs.current())return;
         int n=std::min(int(parts.size())-cursor,first?2:6);
-        auto batch=ctx.engine.translate(parts.mid(cursor,n));
+        const QStringList slice=parts.mid(cursor,n);
+        Pairs batch;
+        const bool wantLlm=llmForText.load(std::memory_order_relaxed);
+        const auto ocfg=wantLlm?activeTranslatorConfig():OnlineConfig{};
+        const bool isLocal=(translatorKind.load(std::memory_order_relaxed)==TranslatorKind::LocalLlm);
+        if(wantLlm && ocfg.enabled && (!isLocal || localLlm.isReady())){
+            const auto terms=Engine::matchingTerms(slice.join(' '));
+            const QStringList zhLines=translateOnlineBatch(ocfg,slice,false,16000,terms);
+            if(zhLines.size()==slice.size()){
+                batch.reserve(size_t(slice.size()));
+                for(int i=0;i<slice.size();++i) batch.push_back({slice[i],zhLines[i]});
+            }
+        }
+        if(batch.empty()) batch=ctx.engine.translate(slice);
         cursor+=n;
         results.insert(results.end(),batch.begin(),batch.end());
         chunk.insert(chunk.end(),batch.begin(),batch.end());
@@ -946,10 +1223,18 @@ void Panel::submit(int token,bool best,Clip clip){
     jobs.push(token,kind,[this,token,best,accel,ocfg,isLocalLlm,clip=std::move(clip),key=historyRevision.load()](Jobs::Context& ctx){
         ctx.engine.setAccel(accel);
         ctx.engine.prepareSpeech(best);
-        auto en=ctx.engine.recognize(clip.pcm,clip.final);
+        QString whisperHint=ctx.lastFinalEn.right(80);
+        if(whisperHint.isEmpty()){
+            const auto gWords=Engine::glossaryPromptWords(10);
+            if(!gWords.isEmpty()) whisperHint=gWords.join(", ");
+        }
+        auto en=ctx.engine.recognize(clip.pcm,clip.final,whisperHint);
         if(en.isEmpty() || jobs.current()!=token)return;
+        QString prevEnForLlm,prevZhForLlm;
         if(clip.final){
-            // Trim 1-3 duplicated boundary words across 0.35 s hard-cut audio overlaps.
+            // Trim 1-3 duplicated boundary words across adaptive hard-cut overlaps.
+            prevEnForLlm=ctx.lastFinalEn;
+            prevZhForLlm=ctx.lastFinalZh;
             QString clean=Engine::mergeOverlap(ctx.lastFinalEn,en);
             ctx.lastFinalEn=en;
             ctx.lastDraftEn.clear();
@@ -961,11 +1246,13 @@ void Panel::submit(int token,bool best,Clip clip){
             ctx.lastDraftEn=en;
         }
         QString zh;
-        if(clip.final && ocfg.enabled && (!isLocalLlm || localLlm.probeReady())){
-            zh=translateOnline(ocfg,en,true,2200);
+        if(clip.final && ocfg.enabled && (!isLocalLlm || localLlm.isReady())){
+            PromptContext pc{prevEnForLlm,prevZhForLlm,Engine::matchingTerms(en)};
+            zh=translateOnline(ocfg,en,true,2400,pc);
             if(zh.isEmpty() && isLocalLlm) localLlm.markFailed();
         }
         if(zh.isEmpty()) zh=ctx.engine.sentence(en,!clip.final,true);
+        if(clip.final) ctx.lastFinalZh=zh;
         const QString dev=ctx.engine.activeDevice();
         deliver(token,[this,en,zh,dev,done=clip.final,segment=clip.segment,key]{
             Pairs rows{{en,zh}};

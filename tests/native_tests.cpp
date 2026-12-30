@@ -1,6 +1,7 @@
 #include "audio.h"
 #include "engine.h"
 #include "reader.h"
+#include "secrets.h"
 #include <QApplication>
 #include <QDir>
 #include <QFile>
@@ -44,6 +45,17 @@ int main(int argc,char** argv) try{
     require(!engine.sentence("- Plan fee: $19.99/mo (refund: -$10.20, discount: 15%)").contains("〔请核对原文〕"),"currency plan fee");
     require(!engine.sentence("Use Ctrl+F8 for video, Ctrl+F9 for web, Ctrl+F10 to pause, Ctrl+F11 to stop.").contains("〔请核对原文〕"),"hotkey help text");
     require(Engine::mergeOverlap("gravity makes it tough to","to study these little atoms")=="study these little atoms","overlap merge");
+    // 2.6.0 checks: DPAPI round-trip + legacy plaintext pass-through, hotkey parser, shared glossary matcher.
+    const QString secret="sk-yiban-test-123456";
+    const QString enc=protectSecret(secret);
+    require(enc.startsWith("dpapi:") && !enc.contains("yiban-test") && unprotectSecret(enc)==secret,"DPAPI round-trip");
+    require(unprotectSecret("legacy-plain")=="legacy-plain","DPAPI legacy pass-through");
+    unsigned mods=0,vk=0;
+    require(parseHotkey("Ctrl+F8",mods,vk) && (mods&MOD_CONTROL) && vk==VK_F8,"parseHotkey Ctrl+F8");
+    require(parseHotkey("Alt+Shift+V",mods,vk) && (mods&MOD_ALT) && (mods&MOD_SHIFT) && vk=='V',"parseHotkey Alt+Shift+V");
+    require(!parseHotkey("A",mods,vk),"parseHotkey rejects bare letter");
+    const auto hits=Engine::matchingTerms("The Dragon capsule docks at the Cold Atom Lab.");
+    require(hits.size()>=2,"shared matchingTerms");
     QImage image(590,100,QImage::Format_RGB32);
     image.fill(Qt::white);
     QPainter p(&image);

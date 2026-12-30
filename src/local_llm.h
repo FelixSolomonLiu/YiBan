@@ -1,7 +1,9 @@
 #pragma once
 #include <QString>
+#include <QStringList>
 #include <atomic>
 #include <mutex>
+#include <thread>
 #include <windows.h>
 
 namespace yiban {
@@ -16,30 +18,36 @@ class LocalLlmServer {
     HANDLE job=nullptr;
     quint16 activePort=18433;
     QString activeModel;
+    QString preferredModel;
     std::atomic<bool> readyFlag=false;
+    std::atomic<bool> warmedFlag=false;
+    std::atomic<qint64> backoffUntilMs=0;
+    std::jthread monitor;
+    void cleanupIfExited() const;
+    void startMonitor();
 public:
     LocalLlmServer()=default;
     ~LocalLlmServer();
     LocalLlmServer(const LocalLlmServer&)=delete;
     LocalLlmServer& operator=(const LocalLlmServer&)=delete;
 
-    static std::pair<QString,QString> locatePair();
+    static std::pair<QString,QString> locatePair(const QString& preferred={});
+    static QStringList availableModels();
     static QString findExecutable();
-    static QString findModel();
+    static QString findModel(const QString& preferred={});
     static bool available();
 
+    void setPreferredModel(const QString& fileName);
+    QString getPreferredModel() const;
     bool start(quint16 port=18433);
     void stop();
     bool isRunning() const;
-    bool isReady() const { return readyFlag.load(std::memory_order_relaxed); }
+    bool isReady() const { return readyFlag.load(std::memory_order_relaxed) && !inBackoff(); }
     quint16 port() const { return activePort; }
-    QString modelName() const { return activeModel; }
+    QString modelName() const;
     QString endpointUrl() const { return QString("http://127.0.0.1:%1/v1").arg(activePort); }
     bool probeReady();
     void markFailed();
     bool inBackoff() const;
-private:
-    std::atomic<qint64> backoffUntilMs=0;
-    void cleanupIfExited() const;
 };
 }

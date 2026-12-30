@@ -55,7 +55,7 @@ void Jobs::process(){
             std::unique_lock guard(lock);
             auto ready=[&]{return closing || !queue.empty();};
             if(!context) wake.wait(guard,ready);
-            else if(!wake.wait_for(guard,std::chrono::seconds(45),ready)){
+            else if(!wake.wait_for(guard,std::chrono::seconds(300),ready)){
                 guard.unlock();
                 context.reset();
                 continue;
@@ -70,6 +70,7 @@ void Jobs::process(){
             if(generation!=work.epoch) {
                 context->lastPage=QString();
                 context->lastFinalEn.clear();
+                context->lastFinalZh.clear();
                 generation=work.epoch;
             }
             work.run(*context);

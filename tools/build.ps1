@@ -56,7 +56,14 @@ function Copy-Runtime([string]$Target){
     }
     foreach($opt in @('cuda','llm')){
         if(Test-Path "$deps\$opt"){
-            Copy-Item -LiteralPath "$deps\$opt" -Destination $Target -Recurse -Force
+            if($opt -eq 'llm'){
+                $dst="$Target\llm"
+                [void][IO.Directory]::CreateDirectory($dst)
+                $keep='^(llama-server|llama\.dll|llama-common\.dll|mtmd\.dll|ggml\.dll|ggml-base\.dll|ggml-vulkan\.dll|libomp\.dll|LICENSE-LLVM-OpenMP|ggml-cpu-(x64|sse42|sandybridge|haswell|alderlake|zen4)\.dll)'
+                Get-ChildItem "$deps\llm" -File | Where-Object { $_.Extension -eq '.gguf' -or $_.Name -match $keep } | Copy-Item -Destination $dst -Force
+            }else{
+                Copy-Item -LiteralPath "$deps\$opt" -Destination $Target -Recurse -Force
+            }
         }
     }
     Copy-Item "$deps\licenses\*.txt" "$Target\licenses" -Force
