@@ -831,11 +831,11 @@ void Panel::openDownloader(){
 void Panel::openSettings(){
     RoundedDialog dlg(this,darkMode,"译伴 · 引擎、热键与加速设置");
     dlg.setStyleSheet(dialogStyleSheet());
-    dlg.resize(540,440);
+    dlg.resize(540,472);
     auto* lay=new QVBoxLayout(&dlg);
     lay->setContentsMargins(18,14,18,16);
     lay->setSpacing(12);
-    lay->addLayout(dlg.makeHeader("引擎与偏好设置","2.6.4"));
+    lay->addLayout(dlg.makeHeader("引擎与偏好设置","2.6.5"));
 
     // Segmented 3-tab bar keeping the dialog crisp and compact (~440px instead of 643px).
     auto* tabShell=new QWidget;
@@ -945,6 +945,33 @@ void Panel::openSettings(){
     auto* llmTextCheck=new QCheckBox("文本翻译与网页框选 OCR 也使用本地大模型润色（更自然，稍慢）");
     llmTextCheck->setChecked(llmForText.load(std::memory_order_relaxed));
     ef->addRow(QString(),llmTextCheck);
+
+    const int prevIdleWidth=std::clamp(styles[0].idleWidth,80,220);
+    auto* islandRow=new QHBoxLayout;
+    islandRow->setSpacing(10);
+    auto* islandSlider=new QSlider(Qt::Horizontal);
+    islandSlider->setRange(80,220);
+    islandSlider->setValue(prevIdleWidth);
+    islandSlider->setCursor(Qt::PointingHandCursor);
+    islandSlider->setToolTip("调整字幕灵动岛未展开时的静息宽度（80–220 px）");
+    islandSlider->setStyleSheet(QString(
+        "QSlider{border:0;background:transparent;height:20px;}"
+        "QSlider::groove:horizontal{height:4px;border-radius:2px;background:%1;}"
+        "QSlider::sub-page:horizontal{height:4px;border-radius:2px;background:#6c63ff;}"
+        "QSlider::handle:horizontal{width:14px;height:14px;margin:-5px 0;border-radius:7px;background:#ffffff;border:1.5px solid #6c63ff;}")
+        .arg(darkMode?"#333f6b":"#d8dff2"));
+    auto* islandVal=new QLabel(QString("%1 px").arg(prevIdleWidth));
+    islandVal->setFixedWidth(48);
+    islandVal->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
+    islandVal->setStyleSheet(QString("font-size:12px;font-weight:600;color:%1;").arg(darkMode?"#c9d3f2":"#334155"));
+    connect(islandSlider,&QSlider::valueChanged,&dlg,[this,islandVal](int v){
+        islandVal->setText(QString("%1 px").arg(v));
+        styles[0].idleWidth=v;
+        if(floating) floating->syncIdleWidth();
+    });
+    islandRow->addWidget(islandSlider,1);
+    islandRow->addWidget(islandVal,0);
+    ef->addRow("灵动岛宽度",islandRow);
     stack->addWidget(pgEngine);
 
     // ---- Tab 1: 全局快捷键 (2×2 compact grid) ----
@@ -1076,6 +1103,8 @@ void Panel::openSettings(){
         const bool modelChanged=(newModel!=preferredLlmModel);
         preferredLlmModel=newModel;
         llmForText.store(llmTextCheck->isChecked(),std::memory_order_relaxed);
+        styles[0].idleWidth=std::clamp(islandSlider->value(),80,220);
+        if(floating) floating->syncIdleWidth();
         engineMode.store(newEm,std::memory_order_relaxed);
         accelMode.store(newAm,std::memory_order_relaxed);
         translatorKind.store(newTk,std::memory_order_relaxed);
@@ -1098,6 +1127,9 @@ void Panel::openSettings(){
         jobs.push(jobs.current(),Jobs::Control,[a=newAm](auto& ctx){ctx.engine.setAccel(a);});
         save();
         if(hint) hint->setText("已保存引擎、热键与加速设置");
+    }else{
+        styles[0].idleWidth=prevIdleWidth;
+        if(floating) floating->syncIdleWidth();
     }
 }
 void Panel::openGlossary(QString prefillEn){

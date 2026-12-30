@@ -463,7 +463,9 @@ static void overlayCases(){
     spin(80);shot(&cap,"long-token");
     cap.content({{"Final subtitle","最后一条字幕"}},true);
     spin(8500);
-    check("CLEAR-IDLE",cap.height()<=44 && state(&cap).contains("等待英文声音"),"video captions clear after quiet");
+    SiriWave* capWave=nullptr;
+    for(auto* w:cap.findChildren<QWidget*>()) if(auto* s=dynamic_cast<SiriWave*>(w)){capWave=s;break;}
+    check("CLEAR-IDLE",cap.height()<=44 && capWave && capWave->toolTip().contains("等待英文声音"),"video captions clear after quiet");
     cap.hide();
 }
 
@@ -608,17 +610,39 @@ static void extendedCases(){
     btn(&t.panel,"文本翻译")->click();t.input->setFocus();
     QApplication::sendEvent(t.input,&tab);spin(40);
     check("TAB-LEAVES-EDITOR",QApplication::focusWidget()!=t.input,"keyboard can leave multiline input");
-    Style style{true,26,82};auto noop=[]{};
-    Float subtitles(false,style,{noop,noop,noop,noop,noop});
-    subtitles.place({});subtitles.content({{"An unfinished clause","尚未完成的话"}},false);
+    Style style{true,26,82};
+    bool gesturePaused=false, gestureStopped=false;
+    auto noop=[]{};
+    Float subtitles(false,style,{[&]{gesturePaused=!gesturePaused;},[&]{gestureStopped=true;},noop,noop,noop});
+    subtitles.place({});
+    auto* islandBar=subtitles.findChild<QWidget*>("bar");
+    check("IDLE-WIDTH-135",islandBar && islandBar->width()==135,QString("collapsed island width=%1").arg(islandBar?islandBar->width():-1));
+    // Verify short click on SiriWave pauses/resumes; long press >=650ms triggers stop.
+    SiriWave* waveBtn=nullptr;
+    for(auto* w:subtitles.findChildren<QWidget*>()) if(auto* s=dynamic_cast<SiriWave*>(w)){waveBtn=s;break;}
+    if(waveBtn){
+        QMouseEvent press(QEvent::MouseButtonPress,QPointF(waveBtn->width()/2.0,waveBtn->height()/2.0),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QMouseEvent rel(QEvent::MouseButtonRelease,QPointF(waveBtn->width()/2.0,waveBtn->height()/2.0),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(waveBtn,&press);spin(40);QApplication::sendEvent(waveBtn,&rel);spin(20);
+        check("WAVE-SHORT-PAUSE",gesturePaused && !gestureStopped,"short click toggles pause without stopping");
+        QApplication::sendEvent(waveBtn,&press);spin(740);QApplication::sendEvent(waveBtn,&rel);spin(20);
+        check("WAVE-LONG-STOP",gestureStopped,"long press >=650ms charges and stops");
+        gestureStopped=false;
+    }
+    subtitles.content({{"An unfinished clause","尚未完成的话"}},false);
     spin(80);shot(&subtitles,"draft-label");
-    btn(&subtitles,"仅看定稿")->click();spin(50);
+    btn(&subtitles,"更多控制")->click();spin(50);
+    QWidget* subPop=nullptr;
+    for(auto* w:qApp->topLevelWidgets()) if(w->isVisible() && w->objectName()=="islandMore") subPop=w;
+    require(subPop,"subtitles popover missing");
+    btn(subPop,"仅看定稿")->click();spin(50);
     check("FINAL-ONLY",subtitles.height()<=44,"switch clears currently visible draft");
     subtitles.content({{"Another draft","另一条暂译"}},false);spin(40);
     check("FINAL-BLOCK-DRAFT",subtitles.height()<=44,"later drafts remain hidden");
     subtitles.content({{"The final clause","完整定稿"}},true);spin(70);
     check("FINAL-SHOWS",subtitles.height()>44,"final visible");
-    btn(&subtitles,"仅看定稿")->click();
+    btn(subPop,"仅看定稿")->click();
+    btn(&subtitles,"更多控制")->click();spin(40);
     subtitles.content({{"A final","定稿"}},true,false,22);spin(35);
     const int finalHeight=subtitles.height();
     subtitles.content({{QString(600,'Z'),QString(600,'Z')}},false,false,22);spin(35);
@@ -658,15 +682,23 @@ static void extendedCases(){
     const int twoLineH=paced.height();
     paced.setPaused(true);spin(40);
     btn(&paced,"更多控制")->click();spin(60);
+    QWidget* extPop=nullptr;
+    for(auto* w:qApp->topLevelWidgets()) if(w->isVisible() && w->objectName()=="islandMore") extPop=w;
     QPushButton* twoLineToggle=nullptr;
-    for(auto* b:paced.findChildren<QPushButton*>())
-        if(b->toolTip().startsWith("双行滚动")) twoLineToggle=b;
-    check("ISLAND-POPOVER-OPEN",twoLineToggle && twoLineToggle->window() && twoLineToggle->window()->isVisible(),"more popover opens cleanly above island bar");
+    int modeToggleCount=0;
+    if(extPop){
+        for(auto* b:extPop->findChildren<QPushButton*>()){
+            if(b->isCheckable()) ++modeToggleCount;
+            if(b->toolTip().startsWith("双行滚动")) twoLineToggle=b;
+        }
+    }
+    check("ISLAND-POPOVER-OPEN",extPop && extPop->isVisible(),"more popover opens cleanly above island bar");
+    check("ISLAND-MORE-ALL4",modeToggleCount==4,QString("checkable toggles in popover=%1").arg(modeToggleCount));
     require(twoLineToggle,"twoLineToggle missing");
     twoLineToggle->click();spin(60);
     check("TWOLINE-TOGGLE",!pacingStyle.twoLine && paced.height()<twoLineH,QString("twoLineH=%1 singleH=%2").arg(twoLineH).arg(paced.height()));
     btn(&paced,"更多控制")->click();spin(60);
-    check("ISLAND-POPOVER-CLOSE",twoLineToggle->window() && !twoLineToggle->window()->isVisible(),"more popover closes cleanly on second click");
+    check("ISLAND-POPOVER-CLOSE",extPop && !extPop->isVisible(),"more popover closes cleanly on second click");
     // 2.3.0 UI checks: SiriWave exists on video toolbar; RescueChip toggles with click-through.
     SiriWave* wave=nullptr;
     for(auto w:paced.findChildren<QWidget*>()) if(auto s=dynamic_cast<SiriWave*>(w)){wave=s;break;}

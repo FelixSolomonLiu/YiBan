@@ -82,6 +82,7 @@ Panel::Panel():
         styles[i].px=std::clamp(prefs.value(prefix+"size",styles[i].px).toInt(),i?12:16,i?34:46);
     }
     styles[0].opacity=std::clamp(prefs.value("video/opacity",82).toInt(),45,100);
+    styles[0].idleWidth=std::clamp(prefs.value("video/idleWidth",135).toInt(),80,220);
     // Schema 3: default to true real-time streaming (finalOnly=false) with two-line rolling context.
     const int pacingSchema=prefs.value("video/pacingSchema",1).toInt();
     styles[0].finalOnly=pacingSchema<3?false:prefs.value("video/finalOnly",false).toBool();
@@ -156,7 +157,7 @@ Panel::Panel():
         if((live && display==screen) || !pads.empty()) stop();
     });
     tray.setIcon(windowIcon());
-    tray.setToolTip("译伴 2.6.4 · 纯本地双引擎同频翻译");
+    tray.setToolTip("译伴 2.6.5 · 纯本地双引擎同频翻译");
     menu.addAction("返回主窗口",this,[this]{activateSession();});
     hotkeyMenuActs[0]=menu.addAction("视频翻译    "+formatHotkeyDisplay(hotkeySeqs[0]),this,[this]{videoKey();});
     hotkeyMenuActs[1]=menu.addAction("框选网页    "+formatHotkeyDisplay(hotkeySeqs[1]),this,[this]{selectArea();});
@@ -202,7 +203,7 @@ void Panel::layoutPanel(){
     logo->setPixmap(QIcon("assets/logo.png").pixmap(QSize(40,40),devicePixelRatioF()));
     brandTitle=label(this,{72,11,56,46},"译伴",22,ink,true);
     brandSub=label(this,{124,14,68,42},"实时翻译",12.5,muted);
-    verBadge=label(this,{192,22,48,25},"2.6.4",11,purple,true,Qt::AlignCenter);
+    verBadge=label(this,{192,22,48,25},"2.6.5",11,purple,true,Qt::AlignCenter);
     themeBtn=button(this,{358,17,34,34},"","moon","切换深浅色主题",[this]{darkMode=!darkMode;applyTheme();save();});
     gearBtn=button(this,{394,17,34,34},"","settings","引擎与加速设置",[this]{openSettings();});
     histBtn=button(this,{430,17,34,34},"","history","本次记录",[this]{showHistory();});
@@ -557,6 +558,7 @@ void Panel::save(){
         prefs.setValue(prefix+"size",styles[i].px);
     }
     prefs.setValue("video/opacity",styles[0].opacity);
+    prefs.setValue("video/idleWidth",std::clamp(styles[0].idleWidth,80,220));
     prefs.setValue("video/finalOnly",styles[0].finalOnly);
     prefs.setValue("video/twoLine",styles[0].twoLine);
     prefs.setValue("video/pacingSchema",3);

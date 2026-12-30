@@ -47,6 +47,7 @@ struct Style {
     bool finalOnly=false;
     bool twoLine=true;
     bool clickThrough=false;
+    int idleWidth=135;
     bool hasSavedPos=false;
     QPoint savedPos{};
 };
@@ -55,16 +56,22 @@ struct Controls {
     Action addTerm={}, reload={};
 };
 class SiriWave:public QWidget {
-    QTimer frameTimer;
-    float targetAmp=0.0f, currentAmp=0.06f, phase=0.0f;
-    bool paused=false, hovered=false, active=false;
-    Action clicked;
+    QTimer frameTimer,holdTick;
+    QElapsedTimer pressTimer;
+    float targetAmp=0.0f, currentAmp=0.06f, phase=0.0f, holdProg=0.0f;
+    bool paused=false, hovered=false, active=false, pressing=false, longTriggered=false;
+    Action clicked,longPressed;
+    std::function<void(float)> onHold;
 public:
-    explicit SiriWave(QWidget* parent=nullptr, Action onClick={});
+    explicit SiriWave(QWidget* parent=nullptr, Action onClick={}, Action onLongPress={});
     void setLevel(float peak);
     void setPaused(bool value);
     void setActive(bool value);
     void setClickHandler(Action onClick) { clicked=std::move(onClick); }
+    void setLongPressHandler(Action onLong) { longPressed=std::move(onLong); }
+    void setHoldProgressHandler(std::function<void(float)> cb) { onHold=std::move(cb); }
+    bool isPressing() const { return pressing; }
+    float holdProgress() const { return holdProg; }
 protected:
     void paintEvent(QPaintEvent*) override;
     void enterEvent(QEnterEvent*) override;
@@ -72,6 +79,8 @@ protected:
     void showEvent(QShowEvent*) override;
     void hideEvent(QHideEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
+    void mouseMoveEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
 };
 
 class RescueChip:public QWidget {
@@ -136,11 +145,14 @@ class Float:public QWidget {
     QVariantAnimation* scanAnim=nullptr;
     float rollT=1.f, scanT=0.f;
     int animPrevW=0, animTargetW=0;
-    QTimer hideBar,clearAfter,holdTimer,progressTimer;
+    QTimer hideBar,clearAfter,holdTimer,progressTimer,collapseTimer;
+    QVariantAnimation* expandAnim=nullptr;
+    float expandT=0.f, holdProg=0.f;
+    bool barExpanded=false;
     SiriWave* siri=nullptr;
     RescueChip* rescue=nullptr;
-    QLabel *status,*meter=nullptr,*sizeBadge=nullptr,*opacityVal=nullptr;
-    QWidget* morePop=nullptr;
+    QLabel *status=nullptr,*meter=nullptr,*sizeBadge=nullptr,*opacityVal=nullptr;
+    QWidget *morePop=nullptr,*islandSep=nullptr;
     QSlider* opacitySlider=nullptr;
     QPushButton *pauseButton=nullptr,*dual=nullptr,*finalBtn=nullptr,*twoLineBtn=nullptr,*throughBtn=nullptr,*moreBtn=nullptr;
     QTextBrowser* browser=nullptr;
@@ -151,15 +163,17 @@ class Float:public QWidget {
     void advanceQueue();
     int minHoldMs(const Pairs& lines) const;
     void showBarSmooth(bool show);
+    void expandBar(bool open,bool instant=false);
+    void layoutIsland(float t);
     void toggleMorePop();
     void closeMorePop();
     void positionMorePop();
-    void refreshFinalChip();
     void arrange();
     void refresh();
     void fontDelta(int delta);
 public:
     bool excluded() const {return protectedCapture;}
+    void syncIdleWidth();
     Float(bool reader,Style& settings,Controls callbacks);
     ~Float() override;
     void place(QRect area);
