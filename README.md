@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.png" width="76" alt="译伴图标"></p>
 
-<h1 align="center">译伴 · YiBan 2.6.5</h1>
+<h1 align="center">译伴 · YiBan 2.6.6</h1>
 
 <p align="center">C++20 原生 Windows 应用。纯本地双引擎同频英中翻译：多站网页字幕 0 延迟整轨预译 + NVIDIA GPU 加速音频流式 + 本地 Qwen2.5（1.5B / 3B）。</p>
 
@@ -14,6 +14,12 @@
 - 音频采集和模型推理分别运行在后台线程。语音片段按停顿切分，先显示草稿，停顿后校正。跟不上实时速度时优先保留整句，积压过多时会跳过旧片段。
 - 默认用 CPU INT8 推理。空闲时不打开音频设备，停止视频翻译后立即关闭回环。推理队列闲置 45 秒后释放模型，下次使用时会重新加载。
 - 安装目录、快捷方式和偏好设置与 [1.0 版](https://github.com/FelixSolomonLiu/YiBan/releases/tag/v1.0.0) 分开。两版可以同时保留，请一次运行一个版本，以免争用全局快捷键。
+
+## 2.6.6 低延迟实时流式提速与 GPU 冷启动预热
+
+- 将 `Segmenter` 实时流式窗口收紧：`firstDraft` 从 `832/640ms` 降至 **`448/384ms`**，`stride` 降至 **`448/384ms`**，静音切句缩短至 `160–224ms`，最长强切从 `4.8s` 降至 **`3.84s`**，充分发挥 GPU `small.en` `61–135ms` 吞吐能力，首字出词速度几乎减半。
+- 在 `Engine::prepareSpeech()` 加载 CUDA Whisper 时新增 `0.25s` 静音预热，消除第一句约 `875ms` 的 CUDA kernel 冷启动抖动（首句降至 `~70ms` 级）。
+- 收紧 Qwen2.5-3B 系统提示词，杜绝 `building blocks` 类普通英文短语残留未译。
 
 ## 2.6.5 灵动微核悬停弹性展开 + 单击暂停/长按停止 + 可调静息宽度
 

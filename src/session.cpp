@@ -835,7 +835,7 @@ void Panel::openSettings(){
     auto* lay=new QVBoxLayout(&dlg);
     lay->setContentsMargins(18,14,18,16);
     lay->setSpacing(12);
-    lay->addLayout(dlg.makeHeader("引擎与偏好设置","2.6.5"));
+    lay->addLayout(dlg.makeHeader("引擎与偏好设置","2.6.6"));
 
     // Segmented 3-tab bar keeping the dialog crisp and compact (~440px instead of 643px).
     auto* tabShell=new QWidget;

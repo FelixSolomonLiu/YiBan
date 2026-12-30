@@ -71,7 +71,7 @@ struct Segmenter::State {
     Frame frame{};
     float peak=.02f;
     State(bool precise, Submit send):submit(std::move(send)),
-        firstDraft(precise?26:20),stride(precise?26:18) {
+        firstDraft(precise?14:12),stride(precise?14:12) {
         vad.names();
         speech.reserve(180);
         probs.reserve(180);
@@ -105,10 +105,10 @@ struct Segmenter::State {
         probs.push_back(prob);
         if(active){++voiced;quiet=0;} else ++quiet;
         size_t n=speech.size();
-        // Low-latency clause cuts (~4.8 s max, brief pauses split cleanly) with valley overlap to avoid orphan tails.
-        const bool pauseCut=quiet>=(n>75?6:9);
-        const bool softPauseCut=n>=110 && quiet>=3;
-        const bool hardCut=n>=150;
+        // Low-latency real-time cuts (~3.84 s max, quick drafts every ~0.4 s) with valley overlap to keep phrases intact.
+        const bool pauseCut=quiet>=(n>60?5:7);
+        const bool softPauseCut=n>=90 && quiet>=3;
+        const bool hardCut=n>=120;
         if(pauseCut || softPauseCut || hardCut) {
             size_t cut=n;
             size_t keepOverlap=0;

@@ -606,6 +606,17 @@ void Engine::prepareSpeech(bool precise) {
         }
         impl->promptEnc.ensureLoaded(QString::fromStdString(modelPath)+"/vocabulary.txt");
         impl->precise=precise;
+        // Pre-warm CUDA kernels so the very first spoken draft hits ~70 ms instead of ~875 ms cold start.
+        if(impl->activeSpeechDev==ct::Device::CUDA){
+            try{
+                std::vector<float> zero(rate/4,0.f);
+                auto mel=impl->mel.features(zero,0.01f);
+                ct::models::WhisperOptions wopts;
+                wopts.beam_size=1;
+                wopts.max_length=4;
+                (void)impl->speech->generate(mel,std::vector<std::vector<size_t>>{{50257,50362}},wopts)[0].get();
+            }catch(...){}
+        }
     }
     // Pre-warm NMT translator on session start so the very first spoken clause has zero ~0.8 s cold start.
     impl->prepareText();

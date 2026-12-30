@@ -116,7 +116,7 @@ void BridgeServer::processHttp(QTcpSocket* sock,const QByteArray& raw){
     if(method=="OPTIONS"){sendJson(sock,204,"",origin);return;}
     if(method=="GET" && path=="/health"){
         const QString mode=statusProvider?statusProvider():QString("auto");
-        QJsonObject obj{{"ok",true},{"version","2.6.5"},{"mode",mode}};
+        QJsonObject obj{{"ok",true},{"version","2.6.6"},{"mode",mode}};
         sendJson(sock,200,QJsonDocument(obj).toJson(QJsonDocument::Compact),origin);
         return;
     }

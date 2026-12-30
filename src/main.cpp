@@ -17,7 +17,7 @@ int main(int argc,char** argv) {
     QDir::setCurrent(app.applicationDirPath());
     app.setQuitOnLastWindowClosed(false);
     app.setApplicationName("YiBan");
-    app.setApplicationVersion("2.6.5");
+    app.setApplicationVersion("2.6.6");
     app.setWindowIcon(QIcon("assets/brand.ico"));
     app.setStyle(QStyleFactory::create("Fusion"));
     QFont font("Microsoft YaHei UI");font.setPixelSize(14);

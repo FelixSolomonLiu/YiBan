@@ -87,8 +87,8 @@ QString translateOnline(const OnlineConfig& cfg,const QString& enText,bool spoke
                         int timeoutMs,const PromptContext& ctx){
     if(enText.trimmed().isEmpty()) return {};
     QString sys=spoken
-        ?"Translate English speech into natural, concise Simplified Chinese. Output ONLY the Chinese translation, no English, no quotes, no explanation."
-        :"Translate the English text into accurate, natural Simplified Chinese. Output ONLY the Chinese translation, no quotes, no explanation.";
+        ?"Translate English speech into natural, concise Simplified Chinese. Translate every ordinary English word and phrase into Chinese (keep only proper nouns, acronyms, brands, URLs, or code). Output ONLY the Chinese translation, no quotes, no explanation."
+        :"Translate the English text into accurate, natural Simplified Chinese. Translate every ordinary English word and phrase into Chinese (keep only proper nouns, acronyms, brands, URLs, or code). Output ONLY the Chinese translation, no quotes, no explanation.";
     sys+=buildGlossaryHint(ctx.terms);
     QJsonArray msgs;
     msgs.append(QJsonObject{{"role","system"},{"content",sys}});
