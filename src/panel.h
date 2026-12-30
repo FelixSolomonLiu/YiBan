@@ -35,6 +35,7 @@ class Panel:public QWidget{
     std::atomic<bool> skipDrafts=false;
     bool captureExcluded=false,selectingPending=false;
     bool mainExcludeCapture=false;
+    bool darkMode=false;
     bool kbFocus=false;
     bool previewAudioOn=false;
     std::atomic<bool> webCueActive=false;
@@ -65,6 +66,9 @@ class Panel:public QWidget{
     void openGlossary(QString prefillEn={});
     void openSettings();
     void openDownloader();
+    void openOpacityPopup();
+    void applyTheme();
+    QString dialogStyleSheet() const;
     void registerHotkeys(bool notifyConflicts=false);
     void setupBridge();
     void syncLocalLlm(bool forceRestart=false);
@@ -80,15 +84,23 @@ class Panel:public QWidget{
     QPixmap lake;
     QPushButton* tabs[3]{};
     QPushButton *run=nullptr,*dual[2][2]{};
-    QPushButton *quickFinal=nullptr,*quickTwoLine=nullptr,*quickThrough=nullptr,*previewBtn=nullptr;
-    QPushButton *glossLink=nullptr,*captureLink=nullptr,*importBtn=nullptr,*settingsLink=nullptr;
+    QWidget* dualShell[2]{};
+    QPushButton *quickFinal=nullptr,*quickTwoLine=nullptr,*quickThrough=nullptr,*previewBtn=nullptr,*opacityBtn=nullptr;
+    QPushButton *glossLink=nullptr,*captureLink=nullptr,*importBtn=nullptr,*settingsLink=nullptr,*devPillBtn=nullptr;
+    QPushButton *themeBtn=nullptr,*gearBtn=nullptr,*histBtn=nullptr,*helpBtn=nullptr,*minBtnTop=nullptr,*closeBtnTop=nullptr;
+    QPushButton *minusBtns[2]{},*plusBtns[2]{};
     SiriWave* previewWave=nullptr;
     QSizeGrip* panelGrip=nullptr;
     QAction* excludeAction=nullptr;
     QAction* throughAction=nullptr;
     QAction* hotkeyMenuActs[3]{};
     QLabel *keyHint=nullptr,*hint=nullptr,*sizes[2]{},*charBadge=nullptr,*devHintLabel=nullptr;
+    QLabel *brandTitle=nullptr,*brandSub=nullptr,*verBadge=nullptr,*webSkipLbl=nullptr;
+    QLabel *webPreviewTitle=nullptr,*webPreviewSub=nullptr,*webPreviewSrc=nullptr;
     QLabel *srcLbl=nullptr,*dstLbl=nullptr;
+    QList<QLabel*> themedInkLabels,themedMutedLabels;
+    QList<std::pair<QLabel*,QString>> themedIcons;
+    QList<QLabel*> comboChevrons;
     QPushButton *clearTxtBtn=nullptr,*pasteTxtBtn=nullptr,*copyTxtBtn=nullptr;
     QWidget* pages[3]{};
     QScrollArea* bodyScroll=nullptr;
@@ -146,6 +158,7 @@ class Panel:public QWidget{
 protected:
     void paintEvent(QPaintEvent*) override;
     void mousePressEvent(QMouseEvent*) override;
+    void wheelEvent(QWheelEvent*) override;
     void closeEvent(QCloseEvent*) override;
     bool nativeEvent(const QByteArray&,void*,qintptr*) override;
 public:

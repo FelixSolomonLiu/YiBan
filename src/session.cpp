@@ -13,6 +13,7 @@
 #include <QProcess>
 #include <QProgressBar>
 #include <QRegularExpression>
+#include <QSlider>
 #include <QStyle>
 #include <QTextStream>
 #include <QStandardPaths>
@@ -76,8 +77,9 @@ Pairs toPairs(const std::vector<HistoryItem>& items){
     return p;
 }
 class HistoryWindow:public QWidget {
+    bool* darkPtr=nullptr;
 public:
-    HistoryWindow():QWidget(nullptr,Qt::Window|Qt::FramelessWindowHint|Qt::WindowMinimizeButtonHint){
+    explicit HistoryWindow(bool* dark=nullptr):QWidget(nullptr,Qt::Window|Qt::FramelessWindowHint|Qt::WindowMinimizeButtonHint),darkPtr(dark){
         setAttribute(Qt::WA_TranslucentBackground);
         setAttribute(Qt::WA_DeleteOnClose);
         setWindowTitle("译伴 · 本次记录");
@@ -87,11 +89,19 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
+        const bool dk=darkPtr && *darkPtr;
         QLinearGradient bg(0,0,width(),height());
-        bg.setColorAt(0,QColor("#f3f4fe"));
-        bg.setColorAt(1,QColor("#f8f9ff"));
-        p.setBrush(bg);
-        p.setPen(QColor("#d5dcf2"));
+        if(dk){
+            bg.setColorAt(0,QColor("#11162b"));
+            bg.setColorAt(1,QColor("#161d37"));
+            p.setBrush(bg);
+            p.setPen(QColor("#2c355b"));
+        }else{
+            bg.setColorAt(0,QColor("#f3f4fe"));
+            bg.setColorAt(1,QColor("#f8f9ff"));
+            p.setBrush(bg);
+            p.setPen(QColor("#d5dcf2"));
+        }
         p.drawRoundedRect(QRectF(.5,.5,width()-1,height()-1),18,18);
     }
     void mousePressEvent(QMouseEvent* e) override {
@@ -99,13 +109,151 @@ protected:
             windowHandle()->startSystemMove();
     }
 };
+QString formatModelDisplay(const QString& pathOrName){
+    // Use completeBaseName() so "qwen2.5-3b-..." is NOT truncated at the first dot!
+    const QString stem=QFileInfo(pathOrName).completeBaseName();
+    if(stem.isEmpty()) return {};
+    static const QRegularExpression qwenRe(R"(qwen(\d+(?:\.\d+)?)[-_\s]*(\d+(?:\.\d+)?b))",QRegularExpression::CaseInsensitiveOption);
+    auto m=qwenRe.match(stem);
+    if(m.hasMatch()){
+        return QString("Qwen%1 %2").arg(m.captured(1),m.captured(2).toUpper());
+    }
+    return stem.left(18);
+}
+QString themedComboCss(bool dark){
+    if(dark){
+        return "QComboBox{background:#222949;color:#e6ecff;border:1px solid #303963;border-radius:8px;padding:4px 26px 4px 10px;font-size:13px;}QComboBox:hover{background:#283157;border-color:#424e82;}QComboBox::drop-down{border:none;width:24px;}QComboBox::down-arrow{width:0;height:0;}QAbstractItemView{selection-background-color:#5f55ea;selection-color:white;background:#1c223f;color:#e6ecff;border:1px solid #343f6e;}";
+    }
+    return "QComboBox{background:#f3f5fa;color:#30426a;border:1px solid #e6eaf5;border-radius:8px;padding:4px 26px 4px 10px;font-size:13px;}QComboBox:hover{background:#eceefa;border-color:#d8def0;}QComboBox::drop-down{border:none;width:24px;}QComboBox::down-arrow{width:0;height:0;}QAbstractItemView{selection-background-color:#5a51e1;selection-color:white;background:white;color:#243054;}";
+}
+QString themedGhostCss(bool dark,const QString& accent){
+    return QString("QPushButton{background:transparent;color:%1;font-size:12px;font-weight:600;border:1px solid transparent;border-radius:7px;padding:0 6px;}QPushButton:hover{background:%2;border-color:%3;}")
+        .arg(accent,dark?"#242c4d":"#eceffa",dark?"#384270":"#dce1f2");
+}
+QString themedIconBtnCss(bool dark){
+    return QString("QPushButton{background:transparent;border:none;border-radius:7px;color:%1;font-size:13px;font-weight:600;}QPushButton:hover{background:%2;}QPushButton:pressed{background:%3;}")
+        .arg(dark?"#dce4ff":"#56658a",dark?"#283157":"#e7eafd",dark?"#353f6e":"#dedefb");
+}
 }
 void Panel::updateCharCount(){
     if(!charBadge || !source) return;
     const auto n=source->toPlainText().trimmed().size();
     charBadge->setText(QString("%1 / 24,000 字符").arg(n));
-    QString color=n>24000?"#dc2626":(n>20000?"#d97706":"#697695");
+    QString color=n>24000?"#ef4444":(n>20000?"#f59e0b":(darkMode?"#8d9bbf":"#697695"));
     charBadge->setStyleSheet(QString("background:transparent;color:%1;font-size:12px;font-weight:%2;").arg(color).arg(n>20000?700:400));
+}
+QString Panel::dialogStyleSheet() const {
+    if(darkMode){
+        return "QDialog{background:#12172c;color:#e6ecff;}QLabel{color:#dce4ff;}QComboBox,QLineEdit,QKeySequenceEdit,QPlainTextEdit{background:#1b2240;color:#eef2ff;border:1px solid #303963;border-radius:8px;padding:6px 9px;font-size:13px;}QCheckBox{font-size:12.5px;color:#dce4ff;}QPushButton{background:#6558f5;color:white;border:0;border-radius:8px;padding:7px 14px;font-size:13px;font-weight:600;}QPushButton#sec,QPushButton#cancel{background:#252d50;color:#d0daf5;}QProgressBar{border:1px solid #303963;border-radius:6px;background:#181f3a;color:#eef2ff;text-align:center;height:18px;}QProgressBar::chunk{background:#6e62ff;border-radius:5px;}";
+    }
+    return "QDialog{background:#f5f6fe;color:#1d2a49;}QComboBox,QLineEdit,QKeySequenceEdit,QPlainTextEdit{background:white;border:1px solid #d7ddf0;border-radius:8px;padding:6px 9px;font-size:13px;}QCheckBox{font-size:12.5px;color:#1d2a49;}QPushButton{background:#594df1;color:white;border:0;border-radius:8px;padding:7px 14px;font-size:13px;font-weight:600;}QPushButton#sec,QPushButton#cancel{background:#e7eaf7;color:#39486b;}QProgressBar{border:1px solid #d5dcf2;border-radius:6px;background:white;text-align:center;height:18px;}QProgressBar::chunk{background:#594df1;border-radius:5px;}";
+}
+void Panel::openOpacityPopup(){
+    if(!opacityBtn) return;
+    auto* pop=new QWidget(nullptr,Qt::Popup|Qt::FramelessWindowHint);
+    pop->setAttribute(Qt::WA_DeleteOnClose);
+    pop->setFixedSize(216,66);
+    pop->setStyleSheet(darkMode
+        ?"QWidget{background:#1b2240;border:1px solid #394473;border-radius:12px;color:#e6ecff;}"
+        :"QWidget{background:#ffffff;border:1px solid #d6dcef;border-radius:12px;color:#192847;}");
+    auto* lay=new QVBoxLayout(pop);
+    lay->setContentsMargins(12,8,12,8);
+    lay->setSpacing(4);
+    auto* top=new QHBoxLayout;
+    auto* ttl=new QLabel("字幕背景不透明度");
+    ttl->setStyleSheet("border:0;background:transparent;font-size:11.5px;font-weight:600;");
+    auto* val=new QLabel(QString("%1%").arg(styles[0].opacity));
+    val->setStyleSheet(QString("border:0;background:transparent;font-size:12px;font-weight:700;color:%1;").arg(darkMode?"#a8a0ff":"#594df1"));
+    top->addWidget(ttl);top->addStretch();top->addWidget(val);
+    auto* slider=new QSlider(Qt::Horizontal);
+    slider->setRange(45,100);
+    slider->setValue(styles[0].opacity);
+    slider->setStyleSheet(QString("QSlider::groove:horizontal{height:5px;border-radius:3px;background:%1;}QSlider::sub-page:horizontal{background:%2;border-radius:3px;}QSlider::handle:horizontal{width:14px;height:14px;margin:-5px 0;border-radius:7px;background:white;border:2px solid %2;}")
+        .arg(darkMode?"#2d365c":"#e5e9f6",darkMode?"#8b80ff":"#594df1"));
+    connect(slider,&QSlider::valueChanged,pop,[this,val](int v){
+        styles[0].opacity=v;
+        val->setText(QString("%1%").arg(v));
+        updateControls();
+        save();
+    });
+    lay->addLayout(top);
+    lay->addWidget(slider);
+    const QPoint anchor=opacityBtn->mapToGlobal(QPoint(opacityBtn->width()/2-pop->width()/2,-pop->height()-8));
+    pop->move(anchor);
+    pop->show();
+}
+void Panel::applyTheme(){
+    const QString inkCol=darkMode?"#edf1ff":"#192847";
+    const QString mutedCol=darkMode?"#93a1c4":"#697695";
+    const QString iconCol=darkMode?"#c2cdec":"#56658a";
+    const QString tabActive=darkMode?
+        "QPushButton{color:#dad5ff;background:transparent;border:0;border-radius:10px;font-size:15px;font-weight:700;}":
+        "QPushButton{color:#584bec;background:transparent;border:0;border-radius:10px;font-size:15px;font-weight:700;}";
+    const QString tabInactive=darkMode?
+        "QPushButton{color:#8e9cbe;background:transparent;border:0;border-radius:10px;font-size:15px;}QPushButton:hover{color:#d3dcf6;}":
+        "QPushButton{color:#5c6784;background:transparent;border:0;border-radius:10px;font-size:15px;}QPushButton:hover{color:#3c4a70;}";
+    const QStringList tabIcons={"video","area","text"};
+    for(int i=0;i<3;++i){
+        if(!tabs[i]) continue;
+        bool active=(mode==i);
+        tabs[i]->setIcon(icon(tabIcons[i],active?(darkMode?"#aca5ff":"#594df1"):(darkMode?"#8e9cbe":"#697695")));
+        tabs[i]->setStyleSheet(active?tabActive:tabInactive);
+    }
+    if(brandTitle) brandTitle->setStyleSheet(QString("background:transparent;color:%1;font-size:22px;font-weight:700;").arg(inkCol));
+    if(brandSub) brandSub->setStyleSheet(QString("background:transparent;color:%1;font-size:12.5px;").arg(mutedCol));
+    if(verBadge) verBadge->setStyleSheet(QString("background:%1;color:%2;border:1px solid %3;border-radius:7px;font-size:11px;font-weight:700;")
+        .arg(darkMode?"#292652":"#eeecff",darkMode?"#b8b0ff":"#594df1",darkMode?"#463f8c":"#dad6fc"));
+    if(themeBtn){
+        themeBtn->setIcon(icon(darkMode?"sun":"moon",darkMode?"#fbbf24":"#56658a"));
+        themeBtn->setToolTip(darkMode?"切换到浅色主题":"切换到深色主题");
+        themeBtn->setStyleSheet(themedIconBtnCss(darkMode));
+    }
+    if(gearBtn){gearBtn->setIcon(icon("settings",iconCol));gearBtn->setStyleSheet(themedIconBtnCss(darkMode));}
+    if(histBtn){histBtn->setIcon(icon("history",iconCol));histBtn->setStyleSheet(themedIconBtnCss(darkMode));}
+    if(helpBtn){helpBtn->setIcon(icon("help",iconCol));helpBtn->setStyleSheet(themedIconBtnCss(darkMode));}
+    if(minBtnTop){minBtnTop->setIcon(icon("min",iconCol));minBtnTop->setStyleSheet(themedIconBtnCss(darkMode));}
+    if(closeBtnTop){closeBtnTop->setIcon(icon("close",iconCol));closeBtnTop->setStyleSheet(themedIconBtnCss(darkMode));}
+    for(auto* l:themedInkLabels) if(l) l->setStyleSheet(QString("background:transparent;color:%1;font-size:%2px;font-weight:700;").arg(inkCol).arg((l==sizes[0]||l==sizes[1])?14:(l==webPreviewTitle?17:13.5)));
+    for(auto* l:themedMutedLabels) if(l) l->setStyleSheet(QString("background:transparent;color:%1;font-size:%2px;").arg(mutedCol).arg(l==hint?12:12.5));
+    if(webPreviewSrc) webPreviewSrc->setStyleSheet(QString("background:transparent;color:%1;font-size:16px;").arg(darkMode?"#cbd5f2":"#415477"));
+    for(const auto& [lbl,name]:themedIcons)
+        if(lbl) lbl->setPixmap(icon(name,darkMode?"#8e9cbe":"#697695").pixmap(lbl->size(),lbl->devicePixelRatioF()));
+    for(auto* ch:comboChevrons)
+        if(ch) ch->setPixmap(icon("down",darkMode?"#98a6cb":"#697695").pixmap(QSize(14,14),ch->devicePixelRatioF()));
+    const QString cCss=themedComboCss(darkMode);
+    if(device) device->setStyleSheet(cCss);
+    if(speed) speed->setStyleSheet(cCss);
+    if(period) period->setStyleSheet(cCss);
+    const QString eCss=darkMode
+        ?"QPlainTextEdit{background:#141a32;border:1px solid #2d365c;border-radius:12px;padding:9px;font-size:15px;color:#edf1ff;selection-background-color:#5e55ea;}QPlainTextEdit:focus{border:1px solid #8884fb;}"
+        :"QPlainTextEdit{background:white;border:1px solid #dfe4f4;border-radius:12px;padding:9px;font-size:15px;color:#182747;selection-background-color:#5e55ea;}QPlainTextEdit:focus{border:1px solid #8884fb;}";
+    if(source) source->setStyleSheet(eCss);
+    if(target) target->setStyleSheet(eCss);
+    for(auto* b:{importBtn,clearTxtBtn,pasteTxtBtn,copyTxtBtn}) if(b) b->setStyleSheet(themedIconBtnCss(darkMode));
+    if(importBtn) importBtn->setIcon(icon("upload",iconCol));
+    if(clearTxtBtn) clearTxtBtn->setIcon(icon("trash",iconCol));
+    if(pasteTxtBtn) pasteTxtBtn->setIcon(icon("paste",iconCol));
+    if(copyTxtBtn) copyTxtBtn->setIcon(icon("copy",iconCol));
+    for(int i=0;i<2;++i){
+        if(minusBtns[i]){minusBtns[i]->setIcon(icon("minus",iconCol));minusBtns[i]->setStyleSheet(themedIconBtnCss(darkMode));}
+        if(plusBtns[i]){plusBtns[i]->setIcon(icon("plus",iconCol));plusBtns[i]->setStyleSheet(themedIconBtnCss(darkMode));}
+    }
+    if(previewBtn) previewBtn->setIcon(icon("sound",darkMode?"#cbd6f5":"#566382"));
+    // Uniform ghost pill footer buttons (no mismatched boxes, clean spacing before QSizeGrip).
+    if(settingsLink) settingsLink->setStyleSheet(themedGhostCss(darkMode,darkMode?"#5eead4":"#0f766e"));
+    if(glossLink) glossLink->setStyleSheet(themedGhostCss(darkMode,darkMode?"#b2aaff":"#5446e5"));
+    if(captureLink) captureLink->setStyleSheet(themedGhostCss(darkMode,darkMode?"#9fb0d6":"#5f6d8e"));
+    if(records){
+        records->setStyleSheet(darkMode
+            ?"QTextBrowser{background:#161c36;color:#edf1ff;border:1px solid #2b3459;border-radius:12px;padding:10px;}QPushButton{background:#252c52;color:#c7c1ff;font-size:12px;border:0;border-radius:8px;padding:5px 10px;font-weight:600;}QPushButton:hover{background:#323b6b;}QLineEdit{background:#1b2240;color:#eef2ff;border:1px solid #303963;border-radius:9px;padding:6px 10px;font-size:13px;}"
+            :"QTextBrowser{background:white;border:1px solid #e1e5f4;border-radius:12px;padding:10px;}QPushButton{background:#ebeaff;color:#5449c8;font-size:12px;border:0;border-radius:8px;padding:5px 10px;font-weight:600;}QPushButton:hover{background:#dadaff;}QLineEdit{background:white;border:1px solid #d7ddf0;border-radius:9px;padding:6px 10px;font-size:13px;}");
+        records->update();
+        if(log) renderHistory();
+    }
+    updateCharCount();
+    updateControls();
+    refreshDevHint();
+    update();
 }
 void Panel::importTextFile(QString path){
     if(path.isEmpty()){
@@ -164,29 +312,50 @@ void Panel::registerHotkeys(bool notifyConflicts){
     }
 }
 void Panel::refreshDevHint(){
-    if(!devHintLabel) return;
+    if(!devPillBtn) return;
     const auto threads=std::max(1u,std::thread::hardware_concurrency());
     const bool gpuOk=Engine::cudaReady();
     const auto accel=accelMode.load(std::memory_order_relaxed);
     const auto tk=translatorKind.load(std::memory_order_relaxed);
-    QString txt;
-    if(gpuOk && accel==AccelMode::Auto){
-        if(tk==TranslatorKind::LocalLlm){
-            const QString m=QFileInfo(LocalLlmServer::findModel(preferredLlmModel)).baseName();
-            txt=m.isEmpty()?QString("GPU 就绪 · 本地大模型"):QString("GPU · %1").arg(m.left(18));
-        }else if(tk==TranslatorKind::CustomApi){
-            txt="GPU 听写 · 自定义 API";
+    const bool llmReady=localLlm.isReady();
+    const bool llmRun=localLlm.isRunning();
+    QString txt,dot="#64748b",fg=darkMode?"#cbd5f2":"#475569",bg=darkMode?"#222949":"#f1f5f9",bd=darkMode?"#323c66":"#e2e8f0";
+    const QString prettyModel=formatModelDisplay(LocalLlmServer::findModel(preferredLlmModel));
+    if(tk==TranslatorKind::LocalLlm){
+        const QString mLabel=prettyModel.isEmpty()?QString("本地大模型"):prettyModel;
+        const QString prefix=(gpuOk && accel==AccelMode::Auto)?"GPU · ":"CPU · ";
+        if(llmReady){
+            txt=prefix+mLabel;
+            dot="#10b981";
+            fg=darkMode?"#6ee7b7":"#047857";
+            bg=darkMode?"#112c2b":"#ecfdf5";
+            bd=darkMode?"#1e5652":"#bbf7d0";
+        }else if(llmRun){
+            txt="加载中 · "+mLabel;
+            dot="#f59e0b";
+            fg=darkMode?"#fcd34d":"#b45309";
+            bg=darkMode?"#2e2413":"#fffbeb";
+            bd=darkMode?"#5f4419":"#fde68a";
         }else{
-            txt="GPU 听写 · 轻量离线";
+            txt=prefix+"未启动";
         }
+    }else if(tk==TranslatorKind::CustomApi){
+        txt=(gpuOk && accel==AccelMode::Auto)?"GPU · 自定义 API":"CPU · 自定义 API";
+        dot="#6366f1";
+        fg=darkMode?"#c7d2fe":"#4338ca";
+        bg=darkMode?"#1f234d":"#eef2ff";
+        bd=darkMode?"#39407c":"#c7d2fe";
     }else{
-        txt=tk==TranslatorKind::LocalLlm
-            ?QString("CPU %1 线程 · 本地大模型").arg(threads)
-            :QString("本机 %1 线程 · 双引擎可选").arg(threads);
+        txt=(gpuOk && accel==AccelMode::Auto)?"GPU · 轻量 Argos":QString("CPU %1T · Argos").arg(threads);
+        dot="#14b8a6";
+        fg=darkMode?"#5eead4":"#0f766e";
+        bg=darkMode?"#112a2c":"#f0fdfa";
+        bd=darkMode?"#1f4d52":"#99f6e4";
     }
-    if(llmForText.load(std::memory_order_relaxed) && tk!=TranslatorKind::LocalArgos)
-        txt+=" · 文/图润色";
-    devHintLabel->setText(txt);
+    devPillBtn->setText(QString("● %1").arg(txt));
+    devPillBtn->setToolTip(llmReady?"本地大模型已就绪 · 点击切换模型档位或下载组件":"点击打开引擎设置、切换模型档位或下载组件");
+    devPillBtn->setStyleSheet(QString("QPushButton{background:%1;color:%2;border:1px solid %3;border-radius:14px;font-size:11.5px;font-weight:700;padding:0 10px;}QPushButton:hover{border-color:%4;}")
+        .arg(bg,fg,bd,dot));
 }
 void Panel::syncLocalLlm(bool forceRestart){
     localLlm.setPreferredModel(preferredLlmModel);
@@ -333,7 +502,7 @@ void Panel::openDownloader(){
 
     QDialog dlg(this);
     dlg.setWindowTitle("译伴 · 组件下载（支持断点续传与 SHA-256 校验）");
-    dlg.setStyleSheet("QDialog{background:#f5f6fe;color:#1d2a49;}QPushButton{background:#594df1;color:white;border:0;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;}QPushButton#sec{background:#e7eaf7;color:#39486b;}QProgressBar{border:1px solid #d5dcf2;border-radius:6px;background:white;text-align:center;height:18px;}QProgressBar::chunk{background:#594df1;border-radius:5px;}");
+    dlg.setStyleSheet(dialogStyleSheet());
     dlg.resize(560,360);
     auto* lay=new QVBoxLayout(&dlg);
     const QString appDir=QCoreApplication::applicationDirPath();
@@ -364,7 +533,7 @@ void Panel::openDownloader(){
 
     for(const auto& pk:packs){
         auto* card=new QWidget;
-        card->setStyleSheet("background:white;border:1px solid #dfe4f4;border-radius:10px;");
+        card->setStyleSheet(darkMode?"background:#1b2240;border:1px solid #2e3761;border-radius:10px;":"background:white;border:1px solid #dfe4f4;border-radius:10px;");
         auto* hl=new QHBoxLayout(card);
         hl->setContentsMargins(12,9,12,9);
         const QString fullDst=appDir+"/"+pk.destRel;
@@ -485,7 +654,7 @@ void Panel::openDownloader(){
 void Panel::openSettings(){
     QDialog dlg(this);
     dlg.setWindowTitle("译伴 · 引擎、热键与加速设置");
-    dlg.setStyleSheet("QDialog{background:#f5f6fe;color:#1d2a49;}QComboBox,QLineEdit,QKeySequenceEdit{background:white;border:1px solid #d7ddf0;border-radius:8px;padding:6px 9px;font-size:13px;}QCheckBox{font-size:12.5px;color:#1d2a49;}QPushButton{background:#594df1;color:white;border:0;border-radius:8px;padding:7px 14px;font-size:13px;font-weight:600;}QPushButton#sec{background:#e7eaf7;color:#39486b;}");
+    dlg.setStyleSheet(dialogStyleSheet());
     dlg.resize(560,620);
     auto* lay=new QVBoxLayout(&dlg);
     auto* form=new QFormLayout;
@@ -577,7 +746,9 @@ void Panel::openSettings(){
         :QString("本地服务端口 18432 未启动（可能被占用）");
     auto* extBox=new QLabel("浏览器 0 延迟插件（YouTube / B站 / TED / Coursera / VTT）："+extStatus+"\n安装：Chrome/Edge 打开扩展页 → 开发者模式 → 加载已解压的扩展程序 → 选择「浏览器插件」目录。");
     extBox->setWordWrap(true);
-    extBox->setStyleSheet("background:#eef2ff;border:1px solid #d8dff8;border-radius:10px;padding:9px;font-size:12px;color:#334155;");
+    extBox->setStyleSheet(darkMode
+        ?"background:#1c2345;border:1px solid #303a68;border-radius:10px;padding:9px;font-size:12px;color:#cbd5f2;"
+        :"background:#eef2ff;border:1px solid #d8dff8;border-radius:10px;padding:9px;font-size:12px;color:#334155;");
     lay->addWidget(extBox);
 
     auto* row=new QHBoxLayout;
@@ -653,7 +824,7 @@ void Panel::openGlossary(QString prefillEn){
     }
     QDialog dlg(this);
     dlg.setWindowTitle("译伴 · 自定义词表");
-    dlg.setStyleSheet("QDialog{background:#f5f6fe;color:#1d2a49;}QPlainTextEdit{background:white;border:1px solid #d7ddf0;border-radius:10px;padding:8px;font-family:Consolas,'Microsoft YaHei UI';font-size:13px;}QPushButton{background:#594df1;color:white;border:0;border-radius:8px;padding:7px 16px;font-size:13px;font-weight:600;}QPushButton#cancel{background:#e7eaf7;color:#415072;}");
+    dlg.setStyleSheet(dialogStyleSheet());
     dlg.resize(480,340);
     auto* lay=new QVBoxLayout(&dlg);
     auto* tip=new QLabel("每行一条「英文=中文」。保存后立即生效，无需重启。");
@@ -771,8 +942,10 @@ void Panel::renderHistory(){
         if(!hTabs[i]) continue;
         const bool on=(historyFilter==keys[i]);
         hTabs[i]->setStyleSheet(on?
-            "QPushButton{background:#594df1;color:white;border:0;border-radius:8px;padding:5px 10px;font-size:12px;font-weight:700;}":
-            "QPushButton{background:#e7ebf7;color:#4f5d7d;border:0;border-radius:8px;padding:5px 10px;font-size:12px;font-weight:600;}QPushButton:hover{background:#dce1f4;}");
+            (darkMode?"QPushButton{background:#6558f5;color:white;border:0;border-radius:8px;padding:5px 10px;font-size:12px;font-weight:700;}":
+                      "QPushButton{background:#594df1;color:white;border:0;border-radius:8px;padding:5px 10px;font-size:12px;font-weight:700;}"):
+            (darkMode?"QPushButton{background:#222a4d;color:#aab7d8;border:0;border-radius:8px;padding:5px 10px;font-size:12px;font-weight:600;}QPushButton:hover{background:#2d3661;}":
+                      "QPushButton{background:#e7ebf7;color:#4f5d7d;border:0;border-radius:8px;padding:5px 10px;font-size:12px;font-weight:600;}QPushButton:hover{background:#dce1f4;}"));
     }
 
     // Track exact block ranges per history entry so single-line/multi-line rows select & delete accurately.
@@ -786,13 +959,15 @@ void Panel::renderHistory(){
             const int zhLines=warnSame?0:std::max(1,int(it.zh.count('\n'))+1);
             historyBlocks.push_back({blockCursor,blockCursor+enLines+zhLines-1});
             blockCursor+=enLines+zhLines;
-            html+=QString("<p style='margin:0 0 3px;color:#64748b;font-size:11px;'>"
-                          "<span style='background:#eef2fb;color:#52607e;font-family:Consolas;font-size:11px;'>%1</span> %2</p>")
-                  .arg(shortTime(it.ms),it.en.toHtmlEscaped());
+            html+=QString("<p style='margin:0 0 3px;color:%1;font-size:11px;'>"
+                          "<span style='background:%2;color:%3;font-family:Consolas;font-size:11px;'>%4</span> %5</p>")
+                  .arg(darkMode?"#8e9cbe":"#64748b",darkMode?"#242c4f":"#eef2fb",darkMode?"#c7d2fe":"#52607e",shortTime(it.ms),it.en.toHtmlEscaped());
             if(warnSame){
-                html+=QString("<p style='margin:0 0 12px;border-bottom:1px solid #eef1f8;padding-bottom:6px;color:#c2410c;font-size:15px;'>〔请核对原文〕%1</p>").arg(it.en.toHtmlEscaped());
+                html+=QString("<p style='margin:0 0 12px;border-bottom:1px solid %1;padding-bottom:6px;color:%2;font-size:15px;'>〔请核对原文〕%3</p>")
+                      .arg(darkMode?"#262e52":"#eef1f8",darkMode?"#fbbf24":"#c2410c",it.en.toHtmlEscaped());
             }else{
-                html+=QString("<p style='margin:0 0 12px;border-bottom:1px solid #eef1f8;padding-bottom:6px;color:#182745;font-size:16px;'>%1</p>").arg(it.zh.toHtmlEscaped());
+                html+=QString("<p style='margin:0 0 12px;border-bottom:1px solid %1;padding-bottom:6px;color:%2;font-size:16px;'>%3</p>")
+                      .arg(darkMode?"#262e52":"#eef1f8",darkMode?"#eef2ff":"#182745",it.zh.toHtmlEscaped());
             }
         }
         log->setHtml(html);
@@ -805,7 +980,7 @@ void Panel::renderHistory(){
             historyBlocks.push_back({blockCursor,blockCursor+enLines+zhLines-1});
             blockCursor+=enLines+zhLines;
         }
-        log->setHtml(documentHtml(toPairs(displayedHistory),true,16));
+        log->setHtml(documentHtml(toPairs(displayedHistory),true,16,darkMode));
     }
     if(undoBtn) undoBtn->setVisible(!undoHistory.empty());
     if(itemBar) itemBar->setVisible(!displayedHistory.empty());
@@ -847,8 +1022,10 @@ void Panel::exportHistory(){
 }
 void Panel::showHistory(){
     if(!records){
-        records=new HistoryWindow();
-        records->setStyleSheet("QTextBrowser{background:white;border:1px solid #e1e5f4;border-radius:12px;padding:10px;}QPushButton{background:#ebeaff;color:#5449c8;font-size:12px;border:0;border-radius:8px;padding:5px 10px;font-weight:600;}QPushButton:hover{background:#dadaff;}QLineEdit{background:white;border:1px solid #d7ddf0;border-radius:9px;padding:6px 10px;font-size:13px;}");
+        records=new HistoryWindow(&darkMode);
+        records->setStyleSheet(darkMode
+            ?"QTextBrowser{background:#161c36;color:#edf1ff;border:1px solid #2b3459;border-radius:12px;padding:10px;}QPushButton{background:#252c52;color:#c7c1ff;font-size:12px;border:0;border-radius:8px;padding:5px 10px;font-weight:600;}QPushButton:hover{background:#323b6b;}QLineEdit{background:#1b2240;color:#eef2ff;border:1px solid #303963;border-radius:9px;padding:6px 10px;font-size:13px;}"
+            :"QTextBrowser{background:white;border:1px solid #e1e5f4;border-radius:12px;padding:10px;}QPushButton{background:#ebeaff;color:#5449c8;font-size:12px;border:0;border-radius:8px;padding:5px 10px;font-weight:600;}QPushButton:hover{background:#dadaff;}QLineEdit{background:white;border:1px solid #d7ddf0;border-radius:9px;padding:6px 10px;font-size:13px;}");
         records->resize(610,610);
         auto column=new QVBoxLayout(records);
         column->setContentsMargins(16,12,16,16);
@@ -859,9 +1036,9 @@ void Panel::showHistory(){
         auto* tIcon=new QLabel;
         tIcon->setPixmap(QIcon("assets/logo.png").pixmap(QSize(24,24)));
         auto* tLabel=new QLabel("译伴 · 本次记录");
-        tLabel->setStyleSheet("font-size:15px;font-weight:700;color:#192847;");
+        tLabel->setStyleSheet(QString("font-size:15px;font-weight:700;color:%1;").arg(darkMode?"#edf1ff":"#192847"));
         auto* tHint=new QLabel("退出后清空");
-        tHint->setStyleSheet("font-size:11.5px;color:#6f7d9b;");
+        tHint->setStyleSheet(QString("font-size:11.5px;color:%1;").arg(darkMode?"#8e9cbe":"#6f7d9b"));
         auto* minBtn=button(records,{0,0,28,28},"","min","最小化",[this]{if(records)records->showMinimized();});
         auto* clsBtn=button(records,{0,0,28,28},"","close","关闭",[this]{if(records)records->close();});
         minBtn->setFixedSize(28,28);clsBtn->setFixedSize(28,28);

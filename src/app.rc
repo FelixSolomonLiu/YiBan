@@ -2,8 +2,8 @@
 #include <windows.h>
 1 ICON "brand.ico"
 1 VERSIONINFO
-FILEVERSION 2,6,0,0
-PRODUCTVERSION 2,6,0,0
+FILEVERSION 2,6,1,0
+PRODUCTVERSION 2,6,1,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -12,9 +12,9 @@ BEGIN
     BLOCK "080404b0"
     BEGIN
       VALUE "FileDescription", "译伴 · 英中实时翻译\0"
-      VALUE "FileVersion", "2.6.0\0"
+      VALUE "FileVersion", "2.6.1\0"
       VALUE "ProductName", "译伴 · YiBan\0"
-      VALUE "ProductVersion", "2.6.0\0"
+      VALUE "ProductVersion", "2.6.1\0"
       VALUE "CompanyName", "FelixSolomonLiu\0"
       VALUE "OriginalFilename", "译伴.exe\0"
     END
