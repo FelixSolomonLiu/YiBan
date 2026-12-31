@@ -8,7 +8,15 @@
 
 namespace yiban {
 struct Endpoint { QString id, label; };
-struct Clip { std::vector<float> pcm; bool final; quint64 segment=0; };
+struct Clip {
+    std::vector<float> pcm;
+    bool final = false;
+    quint64 segment = 0;
+    qint64 startSample = 0;
+    qint64 endSample = 0;
+    bool isBegin = false;
+    uint32_t revision = 0;
+};
 using Submit = std::function<void(Clip)>;
 struct AudioCallbacks {
     Submit submit;
@@ -16,14 +24,17 @@ struct AudioCallbacks {
     std::function<void(QString)> ready;
 };
 std::vector<Endpoint> speakers();
-void loopback(std::stop_token stop, QString id, bool precise, const AudioCallbacks& callbacks);
+void loopback(std::stop_token stop, QString id, bool precise, const AudioCallbacks& callbacks, int draftIntervalMs = 0);
 
 class Segmenter {
     struct State;
     std::unique_ptr<State> s;
 public:
-    Segmenter(bool precise, Submit submit);
+    Segmenter(bool precise, Submit submit, int draftIntervalMs = 0);
     ~Segmenter();
     void push(float sample);
+    void flush();
+    // Applied cleanly on the next new speech segment (never mid-segment).
+    void setNextParameters(bool precise, int draftIntervalMs);
 };
 }

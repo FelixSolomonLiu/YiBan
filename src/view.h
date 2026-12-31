@@ -1,5 +1,6 @@
 #pragma once
 #include "engine.h"
+#include "subtitle_state.h"
 #include <QWidget>
 #include <QComboBox>
 #include <QLabel>
@@ -50,10 +51,15 @@ struct Style {
     int idleWidth=135;
     bool hasSavedPos=false;
     QPoint savedPos{};
+    int offsetMs=0;
+    int previousHoldMs=2000;
+    bool meetingMode=false;
 };
 struct Controls {
     Action pause, stop, select, history, save;
     Action addTerm={}, reload={};
+    std::function<void(int)> offsetChanged={};
+    std::function<void(bool)> meetingChanged={};
 };
 class SiriWave:public QWidget {
     QTimer frameTimer,holdTick;
@@ -151,10 +157,13 @@ class Float:public QWidget {
     bool barExpanded=false;
     SiriWave* siri=nullptr;
     RescueChip* rescue=nullptr;
-    QLabel *status=nullptr,*meter=nullptr,*sizeBadge=nullptr,*opacityVal=nullptr;
+    QLabel *status=nullptr,*meter=nullptr,*sizeBadge=nullptr,*opacityVal=nullptr,*offsetVal=nullptr;
     QWidget *morePop=nullptr,*islandSep=nullptr;
     QSlider* opacitySlider=nullptr;
-    QPushButton *pauseButton=nullptr,*dual=nullptr,*finalBtn=nullptr,*twoLineBtn=nullptr,*throughBtn=nullptr,*moreBtn=nullptr;
+    QPushButton *pauseButton=nullptr,*dual=nullptr,*finalBtn=nullptr,*twoLineBtn=nullptr,*throughBtn=nullptr,*meetingBtn=nullptr,*moreBtn=nullptr;
+    QPushButton *offsetMinusBtn=nullptr,*offsetPlusBtn=nullptr;
+    bool waitingPrimary=false;
+    QTimer prevHoldTimer;
     QTextBrowser* browser=nullptr;
     QString hint;
     QRect back,prevBack;
@@ -182,6 +191,7 @@ public:
     void setScanning(bool active);
     void content(Pairs lines,bool done,bool newPage=false,quint64 segment=0);
     void contentSynced(QString en,QString zh,QString prevZh={},QString badge="● 同频");
+    void applyDisplayState(const DisplayState& ds);
     void setPaused(bool value);
     void setClickThrough(bool enabled);
     void syncToggles();

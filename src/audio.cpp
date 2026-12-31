@@ -125,7 +125,7 @@ std::vector<Endpoint> speakers() {
     return list;
 }
 
-void loopback(std::stop_token stop,QString id,bool precise,const AudioCallbacks& cb) {
+void loopback(std::stop_token stop,QString id,bool precise,const AudioCallbacks& cb,int draftIntervalMs) {
     ComScope com;
     check(com.hr);
     if(stop.stop_requested())return;
@@ -141,7 +141,7 @@ void loopback(std::stop_token stop,QString id,bool precise,const AudioCallbacks&
     std::unique_ptr<WAVEFORMATEX,decltype(&CoTaskMemFree)> fmt(format,CoTaskMemFree);
     Downmix mix(format);
     if(stop.stop_requested())return;
-    Segmenter segment(precise,cb.submit);
+    Segmenter segment(precise,cb.submit,draftIntervalMs);
     if(stop.stop_requested())return;
     Resampler resample(int(format->nSamplesPerSec),segment);
     std::unique_ptr<void,decltype(&CloseHandle)> event(CreateEventW(nullptr,FALSE,FALSE,nullptr),CloseHandle);

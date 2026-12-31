@@ -796,10 +796,57 @@ Float::Float(bool reader,Style& settings,Controls callbacks):
         throughBtn->setChecked(style.clickThrough);
         addSwitchRow("cursor","鼠标穿透",throughBtn);
 
+        meetingBtn=new ToggleSwitch("本次会议模式（零缓冲、零起播等待）",[this]{
+            style.meetingMode=!style.meetingMode;
+            if(meetingBtn) meetingBtn->setChecked(style.meetingMode);
+            if(controls.meetingChanged) controls.meetingChanged(style.meetingMode);
+            state(style.meetingMode?"本次会议 · 零缓冲":"已退出会议模式");
+        },morePop);
+        meetingBtn->setChecked(style.meetingMode);
+        addSwitchRow("shield","本次会议",meetingBtn);
+
         auto* div1=new QWidget;
         div1->setFixedHeight(1);
         div1->setStyleSheet("background:rgba(255,255,255,22);margin:2px 4px;");
         pl->addWidget(div1);
+
+        // Subtitle offset stepper row (-2000..2000 ms, step 50 ms)
+        {
+            auto* row=new QHBoxLayout;
+            row->setContentsMargins(6,3,6,3);
+            row->setSpacing(6);
+            auto* ic=new QLabel;
+            ic->setPixmap(icon("history","#aebad9").pixmap(QSize(15,15)));
+            ic->setStyleSheet("background:transparent;");
+            auto* lb=new QLabel("字幕偏移");
+            lb->setStyleSheet("background:transparent;color:#dfe6ff;font-size:12.5px;");
+            auto* shell=new QWidget;
+            shell->setStyleSheet("background:rgba(255,255,255,16);border-radius:13px;");
+            auto* sl=new QHBoxLayout(shell);
+            sl->setContentsMargins(3,2,3,2);
+            sl->setSpacing(2);
+            const QString stepCss="QPushButton{background:rgba(255,255,255,20);color:#eef2ff;border:0;border-radius:11px;font-size:12px;font-weight:600;}QPushButton:hover{background:rgba(255,255,255,38);}";
+            auto applyOffsetDelta=[this](int delta){
+                style.offsetMs=std::clamp(style.offsetMs+delta,-2000,2000);
+                if(offsetVal) offsetVal->setText(QString("%1%2 ms").arg(style.offsetMs>0?"+":"").arg(style.offsetMs));
+                if(controls.offsetChanged) controls.offsetChanged(style.offsetMs);
+                controls.save();
+            };
+            offsetMinusBtn=new QPushButton("−");
+            offsetMinusBtn->setFixedSize(22,22);offsetMinusBtn->setCursor(Qt::PointingHandCursor);offsetMinusBtn->setFocusPolicy(Qt::NoFocus);
+            offsetMinusBtn->setToolTip("字幕提前 50 ms");offsetMinusBtn->setStyleSheet(stepCss);
+            connect(offsetMinusBtn,&QPushButton::clicked,this,[applyOffsetDelta]{applyOffsetDelta(-50);});
+            offsetVal=new QLabel(QString("%1%2 ms").arg(style.offsetMs>0?"+":"").arg(style.offsetMs));
+            offsetVal->setFixedWidth(56);offsetVal->setAlignment(Qt::AlignCenter);
+            offsetVal->setStyleSheet("background:transparent;color:#ffffff;font-size:11px;font-weight:600;");
+            offsetPlusBtn=new QPushButton("+");
+            offsetPlusBtn->setFixedSize(22,22);offsetPlusBtn->setCursor(Qt::PointingHandCursor);offsetPlusBtn->setFocusPolicy(Qt::NoFocus);
+            offsetPlusBtn->setToolTip("字幕延后 50 ms");offsetPlusBtn->setStyleSheet(stepCss);
+            connect(offsetPlusBtn,&QPushButton::clicked,this,[applyOffsetDelta]{applyOffsetDelta(50);});
+            sl->addWidget(offsetMinusBtn);sl->addWidget(offsetVal);sl->addWidget(offsetPlusBtn);
+            row->addWidget(ic,0);row->addWidget(lb,1);row->addWidget(shell,0);
+            pl->addLayout(row);
+        }
 
         // Font size stepper row
         {
@@ -953,6 +1000,12 @@ Float::Float(bool reader,Style& settings,Controls callbacks):
         hideBar.setSingleShot(true);
         clearAfter.setSingleShot(true);
         holdTimer.setSingleShot(true);
+        prevHoldTimer.setSingleShot(true);
+        connect(&prevHoldTimer,&QTimer::timeout,this,[this]{
+            if(paused || !hasPrevious) return;
+            hasPrevious=false;
+            refresh();
+        });
         progressTimer.setInterval(50);
         rollAnim=new QVariantAnimation(this);
         rollAnim->setDuration(220);
@@ -1083,6 +1136,8 @@ void Float::toggleMorePop(){
     if(dual) dual->setChecked(style.dual);
     if(twoLineBtn) twoLineBtn->setChecked(style.twoLine);
     if(throughBtn) throughBtn->setChecked(style.clickThrough);
+    if(meetingBtn) meetingBtn->setChecked(style.meetingMode);
+    if(offsetVal) offsetVal->setText(QString("%1%2 ms").arg(style.offsetMs>0?"+":"").arg(style.offsetMs));
     positionMorePop();
     morePop->show();
     morePop->raise();
@@ -1148,6 +1203,8 @@ void Float::syncToggles(){
     if(dual && !web) dual->setChecked(style.dual);
     if(twoLineBtn) twoLineBtn->setChecked(style.twoLine);
     if(throughBtn) throughBtn->setChecked(style.clickThrough);
+    if(meetingBtn) meetingBtn->setChecked(style.meetingMode);
+    if(offsetVal) offsetVal->setText(QString("%1%2 ms").arg(style.offsetMs>0?"+":"").arg(style.offsetMs));
     if(opacitySlider && opacityVal){
         opacitySlider->blockSignals(true);
         opacitySlider->setValue(style.opacity);
@@ -1155,7 +1212,7 @@ void Float::syncToggles(){
         opacityVal->setText(QString("%1%").arg(style.opacity));
     }
     if(!web){syncIdleWidth();setClickThrough(style.clickThrough);}
-    if(!style.twoLine) hasPrevious=false;
+    if(!style.twoLine || style.previousHoldMs==0){hasPrevious=false;prevHoldTimer.stop();}
     if(style.finalOnly && provisional){pairs.clear();hasText=false;provisional=false;holdTargetMs=0;holdTimer.stop();}
     refresh();
 }
@@ -1274,24 +1331,8 @@ void Float::content(Pairs lines,bool done,bool newPage,quint64 segment){
             if(hasPendingDraft && pendingDraft.segment<=segment) hasPendingDraft=false;
             latestSegment=segment;
             segmentFinal=true;
-            // In calm final-only SINGLE-line mode, hold finished lines briefly for readability.
-            // When two-line mode is active, the previous final stays visible on the top row,
-            // so roll the newly finalized sentence straight onto the bottom row with ZERO queue delay!
-            if(style.finalOnly && !style.twoLine && hasText && !provisional && holdTargetMs>0){
-                int remaining=holdTargetMs-int(sinceShown.elapsed());
-                if(remaining>0){
-                    if(pendingFinals.size()>=2){
-                        auto oldest=std::move(pendingFinals.front());
-                        pendingFinals.pop_front();
-                        applyCaption(std::move(oldest.lines),true,oldest.segment,true);
-                        remaining=holdTargetMs-int(sinceShown.elapsed());
-                    }
-                    pendingFinals.push_back({std::move(lines),true,segment});
-                    int cap=pendingFinals.size()>=2?std::max(0,800-int(sinceShown.elapsed())):remaining;
-                    holdTimer.start(std::max(1,std::min(remaining,cap)));
-                    return;
-                }
-            }
+            // Per YiBan 3.0 spec 5.2.4: NEVER block an incoming new sentence behind reading an old sentence,
+            // even in single-line or final-only mode. Old text moves to row 2 (when twoLine) or history only.
             applyCaption(std::move(lines),true,segment,true);
             return;
         }
@@ -1342,13 +1383,72 @@ void Float::contentSynced(QString en,QString zh,QString prevZh,QString badge){
     if(bar->isVisible() && !paused && !underMouse()) hideBar.start(1300);
     if(rescue && style.clickThrough && isVisible()) rescue->placeNear(frameGeometry());
 }
+void Float::applyDisplayState(const DisplayState& ds){
+    if(web) return;
+    const bool hadPrev=hasPrevious;
+    const quint64 oldPrevHash=hadPrev?qHash(previousFinal.zh):0;
+    const int oldCardW=back.width()>0?back.width():0;
+
+    if(style.twoLine && style.previousHoldMs>0 && ds.hasPrevious && !ds.prevZh.trimmed().isEmpty()){
+        const bool isNewPrev=(!hadPrev || qHash(ds.prevZh)!=oldPrevHash);
+        previousFinal={ds.prevEn, ds.prevZh};
+        hasPrevious=true;
+        if(isNewPrev && !paused){
+            prevHoldTimer.start(style.previousHoldMs);
+        }
+    }else{
+        hasPrevious=false;
+        prevHoldTimer.stop();
+    }
+
+    waitingPrimary=ds.primaryWaiting;
+    provisional=ds.primaryProvisional;
+    syncedWeb=ds.primarySynced;
+    syncBadgeText=ds.badgeText.isEmpty()?(syncedWeb?QString("● 同频"):QString("● 实时")):ds.badgeText;
+
+    if(!ds.hasPrimary || (ds.primaryZh.trimmed().isEmpty() && !ds.primaryWaiting)){
+        pairs.clear();
+        hasText=hasPrevious;
+        if(!hasText){
+            holdTargetMs=0;holdTimer.stop();progressTimer.stop();
+        }
+        if(!ds.statusText.isEmpty()) state(ds.statusText);
+        refresh();
+        return;
+    }
+
+    const QString displayZh=ds.primaryZh.trimmed().isEmpty()
+        ? (style.finalOnly?QString("等待句末定稿…"):QString("正在识别…"))
+        : ds.primaryZh;
+    pairs={{ds.primaryEn, displayZh}};
+    hasText=true;
+    holdTargetMs=0;holdTimer.stop();progressTimer.stop();
+    if(!ds.statusText.isEmpty()) state(ds.statusText);
+    refresh();
+    if(rollAnim && !syncedWeb && oldCardW>0 && ds.primaryRevision<=1){
+        animPrevW=oldCardW;
+        animTargetW=back.width();
+        rollAnim->setDuration(ds.primaryProvisional?110:150);
+        rollT=0.f;rollAnim->stop();rollAnim->start();
+    }else{
+        rollT=1.f;if(rollAnim) rollAnim->stop();
+    }
+    if(!syncedWeb){
+        clearAfter.start(ds.primaryProvisional?5500:7600);
+    }else{
+        clearAfter.stop();
+    }
+    if(bar->isVisible() && !paused && !underMouse()) hideBar.start(1300);
+    if(rescue && style.clickThrough && isVisible()) rescue->placeNear(frameGeometry());
+}
 void Float::setPaused(bool value){
     paused=value;
     if(siri) siri->setPaused(value);
     if(value){
-        holdTimer.stop();progressTimer.stop();pendingFinals.clear();hasPendingDraft=false;holdTargetMs=0;
+        holdTimer.stop();prevHoldTimer.stop();progressTimer.stop();pendingFinals.clear();hasPendingDraft=false;holdTargetMs=0;
     }else{
         latestSegment=0;segmentFinal=false;lastDraftSeg=0;lastDraftEn.clear();
+        if(hasPrevious && style.previousHoldMs>0) prevHoldTimer.start(style.previousHoldMs);
     }
     if(pauseButton) pauseButton->setIcon(icon(value?"play":"pause","#eff1ff"));
     if(!web){

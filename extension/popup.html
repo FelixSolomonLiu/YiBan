@@ -3,10 +3,11 @@
 <head>
   <meta charset="utf-8" />
   <style>
-    body { font-family: "Microsoft YaHei UI", sans-serif; width: 272px; margin: 0; padding: 14px; background: #f5f6fe; color: #192847; }
+    body { font-family: "Microsoft YaHei UI", sans-serif; width: 288px; margin: 0; padding: 14px; background: #f5f6fe; color: #192847; }
     h3 { margin: 0 0 8px; font-size: 15px; display: flex; align-items: center; justify-content: space-between; }
     .badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #fee2e2; color: #b91c1c; }
     .badge.ok { background: #dcfce7; color: #15803d; }
+    .badge.warn { background: #fef3c7; color: #92400e; }
     p { margin: 6px 0 10px; font-size: 12px; color: #5c6a88; line-height: 1.5; }
     .diag { background: #eef2ff; border: 1px solid #d8dff8; border-radius: 10px; padding: 8px 10px; margin-bottom: 10px; font-size: 11.5px; color: #334155; display: none; }
     .diag-row { display: flex; justify-content: space-between; margin-bottom: 4px; }
@@ -16,15 +17,16 @@
   </style>
 </head>
 <body>
-  <h3>译伴同频 <span id="status" class="badge">检测中</span></h3>
-  <p id="detail">连接本地 127.0.0.1:18432，为带字幕视频提供 0 延迟双语同频。</p>
+  <h3>译伴同频 3.0 <span id="status" class="badge">检测中</span></h3>
+  <p id="detail">连接本地 127.0.0.1:18432（协议 2），提供预译与跨标签隔离同频。</p>
   <div id="diag" class="diag">
     <div class="diag-row"><span>字幕轨道</span><strong id="diagMode">-</strong></div>
-    <div class="diag-row"><span>预译进度</span><strong id="diagProg">0 / 0</strong></div>
-    <div class="diag-row"><span>缓存 / 倍速</span><strong id="diagCache">0 · 1×</strong></div>
+    <div class="diag-row"><span>预译 / 已备</span><strong id="diagProg">0 / 0</strong></div>
+    <div class="diag-row"><span>倍速 / 偏移 / 缺译</span><strong id="diagCache">1× · 0ms · 0</strong></div>
+    <div class="diag-row"><span>来源ID / 代次</span><strong id="diagSrc">-</strong></div>
     <div class="bar"><i id="diagBar"></i></div>
   </div>
-  <label><input type="checkbox" id="toggle" checked /> 启用网页字幕 0 延迟直读</label>
+  <label><input type="checkbox" id="toggle" checked /> 启用网页字幕同步（协议 2）</label>
   <script src="popup.js"></script>
 </body>
 </html>

@@ -67,23 +67,53 @@ struct Segmenter::State {
     std::vector<float> probs;
     size_t used=0, quiet=0, voiced=0, draftAt=0;
     quint64 segment=0;
-    const size_t firstDraft, stride;
+    uint32_t revision=0;
+    qint64 totalSamples=0;
+    qint64 segmentStartSample=0;
+    size_t firstDraft, stride;
+    bool nextPrecise=false;
+    int nextDraftMs=0;
+    bool hasNextParams=false;
     Frame frame{};
     float peak=.02f;
-    State(bool precise, Submit send):submit(std::move(send)),
-        firstDraft(precise?14:12),stride(precise?14:12) {
+    static size_t intervalToFrames(int draftMs, bool precise) {
+        if (draftMs <= 0) return precise ? 14 : 12;
+        return size_t(std::clamp((draftMs + 16) / 32, 8, 24));
+    }
+    State(bool precise, Submit send, int draftIntervalMs):submit(std::move(send)),
+        firstDraft(precise?14:12),
+        stride(intervalToFrames(draftIntervalMs, precise)),
+        nextPrecise(precise), nextDraftMs(draftIntervalMs) {
         vad.names();
         speech.reserve(180);
         probs.reserve(180);
     }
+    void sendBegin(qint64 startSample) {
+        Clip clip;
+        clip.final=false;
+        clip.isBegin=true;
+        clip.segment=segment;
+        clip.startSample=startSample;
+        clip.endSample=startSample;
+        clip.revision=++revision;
+        submit(std::move(clip));
+    }
     void send(size_t count,bool final) {
-        Clip clip{{},final,segment};
+        Clip clip{{},final,segment,segmentStartSample,segmentStartSample+qint64(count*step),false,++revision};
         clip.pcm.reserve(count*step);
         for(size_t i=0;i<count;++i)
             clip.pcm.insert(clip.pcm.end(),speech[i].begin(),speech[i].end());
         submit(std::move(clip));
     }
+    void applyPendingParams() {
+        if (!hasNextParams) return;
+        firstDraft = nextPrecise ? 14 : 12;
+        stride = intervalToFrames(nextDraftMs, nextPrecise);
+        hasNextParams = false;
+    }
     void process() {
+        const qint64 frameStartSample = totalSamples;
+        totalSamples += qint64(step);
         peak=std::max(.004f,peak*.965f);
         for(float f:frame) peak=std::max(peak,std::abs(f));
         const float prob=vad.detect(frame,std::min(100.f,.75f/peak));
@@ -94,12 +124,17 @@ struct Segmenter::State {
                 pre.push_back(frame);
                 return;
             }
+            applyPendingParams();
             ++segment;
+            revision=0;
+            segmentStartSample=std::max<qint64>(0,frameStartSample-qint64(pre.size()*step));
             speech.assign(pre.begin(),pre.end());
             probs.assign(pre.size(),0.f);
             pre.clear();
             voiced=quiet=0;
             draftAt=speech.size()+firstDraft;
+            // Emit immediate onset notification so UI rolls the previous sentence to row 2 right away.
+            sendBegin(segmentStartSample);
         }
         speech.push_back(frame);
         probs.push_back(prob);
@@ -132,7 +167,13 @@ struct Segmenter::State {
             const size_t eraseCount=cut-keepOverlap;
             speech.erase(speech.begin(),speech.begin()+eraseCount);
             probs.erase(probs.begin(),probs.begin()+eraseCount);
-            if(!speech.empty()) ++segment;
+            if(!speech.empty()) {
+                applyPendingParams();
+                ++segment;
+                revision=0;
+                segmentStartSample+=qint64(eraseCount*step);
+                sendBegin(segmentStartSample);
+            }
             quiet=0; voiced=speech.size()>keepOverlap?speech.size()-keepOverlap:0;
             draftAt=speech.size()+(speech.size()<=keepOverlap+2?firstDraft:stride);
         } else if(n>=draftAt && voiced>=6 && quiet<4) {
@@ -140,11 +181,31 @@ struct Segmenter::State {
             draftAt=n+stride;
         }
     }
+    void flush() {
+        if (used > 0) {
+            std::fill(frame.begin() + used, frame.end(), 0.f);
+            used = 0;
+            process();
+        }
+        if (!speech.empty() && voiced >= 6) {
+            send(speech.size(), true);
+        }
+        speech.clear();
+        probs.clear();
+        pre.clear();
+        quiet = voiced = 0;
+    }
 };
-Segmenter::Segmenter(bool precise,Submit submit):s(std::make_unique<State>(precise,std::move(submit))){}
+Segmenter::Segmenter(bool precise,Submit submit,int draftIntervalMs):s(std::make_unique<State>(precise,std::move(submit),draftIntervalMs)){}
 Segmenter::~Segmenter()=default;
 void Segmenter::push(float sample) {
     s->frame[s->used++]=sample;
     if(s->used==step) {s->used=0;s->process();}
+}
+void Segmenter::flush() { s->flush(); }
+void Segmenter::setNextParameters(bool precise, int draftIntervalMs) {
+    s->nextPrecise = precise;
+    s->nextDraftMs = draftIntervalMs;
+    s->hasNextParams = true;
 }
 }

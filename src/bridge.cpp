@@ -17,11 +17,12 @@ bool BridgeServer::start(quint16 p){
 void BridgeServer::stop(){
     if(server.isListening()) server.close();
 }
-void BridgeServer::setHandlers(CueHandler onCue,ClearHandler onClear,BatchHandler onBatch,StatusProvider status){
+void BridgeServer::setHandlers(CueHandler onCue,ClearHandler onClear,BatchHandler onBatch,HealthProvider health,StateHandler onState){
     cueHandler=std::move(onCue);
     clearHandler=std::move(onClear);
     batchHandler=std::move(onBatch);
-    statusProvider=std::move(status);
+    healthProvider=std::move(health);
+    stateHandler=std::move(onState);
 }
 bool BridgeServer::isAllowedOrigin(const QByteArray& origin){
     if(origin.isEmpty()) return true;
@@ -115,18 +116,40 @@ void BridgeServer::processHttp(QTcpSocket* sock,const QByteArray& raw){
     const QByteArray path=firstLine[1].split('?').front();
     if(method=="OPTIONS"){sendJson(sock,204,"",origin);return;}
     if(method=="GET" && path=="/health"){
-        const QString mode=statusProvider?statusProvider():QString("auto");
-        QJsonObject obj{{"ok",true},{"version","2.6.6"},{"mode",mode}};
+        const BridgeHealth h=healthProvider?healthProvider():BridgeHealth{};
+        QJsonArray caps{"cue-v2","state-heartbeat","fast-translate","source-scoped-clear","timeline-offset","audio-fallback"};
+        QJsonObject obj{
+            {"ok",true},
+            {"version",h.version},
+            {"protocol",h.protocol},
+            {"capabilities",caps},
+            {"mode",h.sourceMode}, // legacy 2.6.x extension compatibility
+            {"sourceMode",h.sourceMode},
+            {"settingsRev",double(h.settingsRev)},
+            {"trackAheadSec",h.trackAheadSec},
+            {"offsetMs",h.offsetMs}
+        };
         sendJson(sock,200,QJsonDocument(obj).toJson(QJsonDocument::Compact),origin);
         return;
     }
     if(method=="POST" && path=="/clear"){
-        if(clearHandler) clearHandler();
+        QString sourceId;
+        uint64_t ep=0;
+        if(!body.trimmed().isEmpty()){
+            QJsonParseError err{};
+            const auto doc=QJsonDocument::fromJson(body,&err);
+            if(err.error==QJsonParseError::NoError && doc.isObject()){
+                const auto o=doc.object();
+                sourceId=o["sourceId"].toString().left(128);
+                ep=uint64_t(std::max<qint64>(0,qint64(o["epoch"].toDouble(0))));
+            }
+        }
+        if(clearHandler) clearHandler(sourceId,ep);
         sendJson(sock,200,"{\"ok\":true}",origin);
         return;
     }
     // Route check BEFORE JSON parsing so unknown GET/POST paths return clean 404.
-    if(!(method=="POST" && (path=="/cue" || path=="/translate-batch"))){
+    if(!(method=="POST" && (path=="/cue" || path=="/state" || path=="/translate-batch" || path=="/translate-fast"))){
         sendJson(sock,404,"{\"ok\":false,\"error\":\"not_found\"}",origin);
         return;
     }
@@ -137,6 +160,34 @@ void BridgeServer::processHttp(QTcpSocket* sock,const QByteArray& raw){
         return;
     }
     const auto obj=doc.object();
+    if(path=="/state"){
+        WebPlayerState st;
+        st.protocol=obj["protocol"].toInt(2);
+        st.sourceId=obj["sourceId"].toString().left(128);
+        st.videoId=obj["videoId"].toString().left(128);
+        st.epoch=uint64_t(std::max<qint64>(0,qint64(obj["epoch"].toDouble(0))));
+        st.seq=uint64_t(std::max<qint64>(0,qint64(obj["seq"].toDouble(0))));
+        st.timeSec=obj["time"].toDouble(0.0);
+        st.rate=std::clamp(obj["rate"].toDouble(1.0),0.25,4.0);
+        st.playing=obj["playing"].toBool(false);
+        st.paused=obj["paused"].toBool(!st.playing);
+        st.buffering=obj["buffering"].toBool(false);
+        st.ended=obj["ended"].toBool(false);
+        st.pageHidden=obj["pageHidden"].toBool(false);
+        st.trackMode=obj["trackMode"].toString("idle").left(64);
+        st.trackHealthy=obj["trackHealthy"].toBool(false);
+        st.hasTrack=obj["hasTrack"].toBool(false);
+        st.preparedSec=std::max(0.0,obj["preparedSec"].toDouble(0.0));
+        st.seek=obj["seek"].toBool(false);
+        if(stateHandler) stateHandler(st);
+        const BridgeHealth h=healthProvider?healthProvider():BridgeHealth{};
+        QJsonObject reply{
+            {"ok",true},{"protocol",h.protocol},{"sourceMode",h.sourceMode},
+            {"settingsRev",double(h.settingsRev)},{"trackAheadSec",h.trackAheadSec},{"offsetMs",h.offsetMs}
+        };
+        sendJson(sock,200,QJsonDocument(reply).toJson(QJsonDocument::Compact),origin);
+        return;
+    }
     if(path=="/cue"){
         WebCue cue;
         cue.en=obj["en"].toString().left(1024);
@@ -146,6 +197,16 @@ void BridgeServer::processHttp(QTcpSocket* sock,const QByteArray& raw){
         cue.videoId=obj["videoId"].toString().left(128);
         cue.timeSec=obj["time"].toDouble();
         cue.playing=obj["playing"].toBool(true);
+        cue.protocol=obj["protocol"].toInt(1);
+        cue.sourceId=obj["sourceId"].toString().left(128);
+        cue.epoch=uint64_t(std::max<qint64>(0,qint64(obj["epoch"].toDouble(0))));
+        cue.seq=uint64_t(std::max<qint64>(0,qint64(obj["seq"].toDouble(0))));
+        cue.unitId=obj["unitId"].toString().left(128);
+        cue.revision=uint64_t(std::max<qint64>(0,qint64(obj["revision"].toDouble(0))));
+        cue.startMs=obj.contains("startMs")?qint64(obj["startMs"].toDouble(-1)):-1;
+        cue.endMs=obj.contains("endMs")?qint64(obj["endMs"].toDouble(-1)):-1;
+        cue.rate=std::clamp(obj["rate"].toDouble(1.0),0.25,4.0);
+        cue.settingsRev=uint64_t(std::max<qint64>(0,qint64(obj["settingsRev"].toDouble(0))));
         if(cueHandler) cueHandler(cue);
         sendJson(sock,200,"{\"ok\":true}",origin);
         return;
@@ -161,8 +222,9 @@ void BridgeServer::processHttp(QTcpSocket* sock,const QByteArray& raw){
         sendJson(sock,503,"{\"ok\":false,\"error\":\"unavailable\"}",origin);
         return;
     }
+    const bool urgent=(path=="/translate-fast") || obj["priority"].toString()=="current" || obj["urgent"].toBool(false);
     QPointer<QTcpSocket> safeSock(sock);
-    batchHandler(std::move(lines),[this,safeSock,origin](QStringList translated){
+    batchHandler(std::move(lines),urgent,[this,safeSock,origin](QStringList translated){
         if(!safeSock) return;
         if(translated.isEmpty()){
             sendJson(safeSock,503,"{\"ok\":false,\"error\":\"cancelled\"}",origin);

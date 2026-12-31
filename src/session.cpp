@@ -33,6 +33,10 @@
 #include <QHBoxLayout>
 #include <QFormLayout>
 #include <QCheckBox>
+#include <QSpinBox>
+#include <QDoubleSpinBox>
+#include <QGroupBox>
+#include <QScrollArea>
 #include <QDesktopServices>
 #include <QUrl>
 #include <QMessageBox>
@@ -383,6 +387,8 @@ void Panel::applyTheme(){
     if(device){device->setStyleSheet(cCss);polishCombo(device,darkMode);}
     if(speed){speed->setStyleSheet(cCss);polishCombo(speed,darkMode);}
     if(period){period->setStyleSheet(cCss);polishCombo(period,darkMode);}
+    if(sourceBox){sourceBox->setStyleSheet(cCss);polishCombo(sourceBox,darkMode);}
+    if(presetBox){presetBox->setStyleSheet(cCss);polishCombo(presetBox,darkMode);}
     // Apply unified rounded QMenu, QToolTip, and slim QScrollBar globally (tray menu, edit menus, tooltips, lists).
     qApp->setStyleSheet(globalPopupStyle(darkMode));
     menu.setWindowFlags(menu.windowFlags()|Qt::FramelessWindowHint|Qt::NoDropShadowWindowHint);
@@ -545,40 +551,10 @@ OnlineConfig Panel::activeTranslatorConfig() const {
 }
 void Panel::setupBridge(){
     bridge.setHandlers(
-        [this](const WebCue& cue){
-            if(closing || engineMode.load(std::memory_order_relaxed)==EngineMode::AudioOnly) return;
-            webCueActive.store(true,std::memory_order_relaxed);
-            webCueAtMs.store(QDateTime::currentMSecsSinceEpoch(),std::memory_order_relaxed);
-            if(mode==Video){
-                if(!live){
-                    live=true;paused=false;
-                    if(!sessionClock.isValid()) sessionClock.start();
-                    hide();
-                    if(!floating){
-                        floating=new Float(false,styles[Video],{
-                            [this]{pause();},[this]{stop();},[this]{selectArea();},[this]{showHistory();},[this]{save();updateControls();},
-                            [this]{openGlossary();},
-                            [this]{previous=QImage();snapshot();}
-                        });
-                        floating->place(QRect());
-                    }
-                }
-                if(floating && !paused){
-                    floating->contentSynced(cue.en,cue.zh,cue.prevZh,"● 同频");
-                    if(!cue.en.isEmpty() && cue.en!=lastWebCueEn){
-                        lastWebCueEn=cue.en;
-                        remember({{cue.en,cue.zh}},"video",true);
-                    }
-                }
-            }
-        },
-        [this]{
-            webCueActive.store(false,std::memory_order_relaxed);
-            webCueAtMs.store(0,std::memory_order_relaxed);
-            lastWebCueEn.clear();
-        },
-        [this](QStringList lines,std::function<void(QStringList)> reply){
-            // Dedicated bridgeJobs worker prevents contention with live audio/OCR and is never cleared by jobs.cancel().
+        [this](const WebCue& cue){ handleWebCue(cue); },
+        [this](const QString& sourceId, uint64_t epoch){ handleWebClear(sourceId, epoch); },
+        [this](QStringList lines, bool urgent, std::function<void(QStringList)> reply){
+            // Separate urgent current-cue lane from 8-line background batch lane so current cues never queue behind slow batches.
             struct ReplyGuard {
                 Panel* owner=nullptr;
                 std::function<void(QStringList)> fn;
@@ -593,12 +569,14 @@ void Panel::setupBridge(){
             auto guard=std::make_shared<ReplyGuard>();
             guard->owner=this;
             guard->fn=std::move(reply);
-            const int token=bridgeJobs.current();
+            Jobs& targetLane = urgent ? bridgeFastJobs : bridgeJobs;
+            const int token=targetLane.current();
             auto tcfg=activeTranslatorConfig();
             const bool isLocalLlm=(translatorKind.load(std::memory_order_relaxed)==TranslatorKind::LocalLlm);
-            bridgeJobs.push(token,Jobs::Control,[lines=std::move(lines),guard,tcfg,isLocalLlm,this](Jobs::Context& ctx){
+            // Urgent current-cue fast path uses local Argos directly when slow LLM is busy or unavailable.
+            targetLane.push(token,Jobs::Control,[lines=std::move(lines),urgent,guard,tcfg,isLocalLlm,this](Jobs::Context& ctx){
                 QStringList out;out.reserve(int(lines.size()));
-                bool useLlm=tcfg.enabled;
+                bool useLlm=!urgent && tcfg.enabled;
                 if(useLlm && isLocalLlm && !localLlm.isReady()) useLlm=false;
                 if(useLlm){
                     const auto terms=Engine::matchingTerms(lines.join(' '));
@@ -606,7 +584,6 @@ void Panel::setupBridge(){
                     if(batchOut.size()==lines.size()){
                         out=std::move(batchOut);
                     }else{
-                        // If local llama-server died mid-call, trip circuit breaker immediately instead of stalling per line.
                         if(isLocalLlm && !localLlm.probeReady()){
                             localLlm.markFailed();
                             useLlm=false;
@@ -635,12 +612,567 @@ void Panel::setupBridge(){
                 QMetaObject::invokeMethod(this,[f=std::move(f),out=std::move(out)]{f(out);},Qt::QueuedConnection);
             });
         },
-        [this]()->QString{
-            const auto em=engineMode.load(std::memory_order_relaxed);
-            return em==EngineMode::AudioOnly?"audio":(em==EngineMode::WebOnly?"web":"auto");
-        }
+        [this]()->BridgeHealth{
+            const auto cfg=currentSyncConfig();
+            BridgeHealth h;
+            h.protocol=2;
+            h.version="3.0.0";
+            h.sourceMode=SyncConfig::sourceModeKey(cfg.sourceMode);
+            h.settingsRev=cfg.settingsRev;
+            h.trackAheadSec=cfg.trackAheadSec;
+            h.offsetMs=cfg.offsetMs;
+            return h;
+        },
+        [this](const WebPlayerState& st){ handleWebState(st); }
     );
     bridge.start(18432);
+}
+
+void Panel::applySyncConfig(const SyncConfig& next, bool persist){
+    const SyncConfig prev=currentSyncConfig();
+    SyncConfig clean=SyncConfig::normalized(next);
+    clean.meetingMode=next.meetingMode;
+    auto snap=syncStore.update(clean);
+    styles[0].dual=snap->bilingual;
+    styles[0].finalOnly=snap->finalOnly;
+    styles[0].twoLine=snap->twoLine;
+    styles[0].offsetMs=snap->offsetMs;
+    styles[0].previousHoldMs=snap->previousHoldMs;
+    styles[0].meetingMode=snap->meetingMode;
+    skipDrafts.store(snap->finalOnly,std::memory_order_relaxed);
+    const EngineMode mapped=snap->sourceMode==SourceMode::AudioOnly?EngineMode::AudioOnly:
+        (snap->sourceMode==SourceMode::WebOnly?EngineMode::WebOnly:EngineMode::Auto);
+    engineMode.store(mapped,std::memory_order_relaxed);
+    subState.applyConfig(*snap);
+    if(prev.sourceMode!=snap->sourceMode){
+        // Invalidate old callbacks before switching source lock.
+        jobs.cancel();
+        refineLane.cancel();
+        tokenGuard.reset();
+        subState.advanceEpoch(true);
+        if(snap->sourceMode==SourceMode::WebOnly && audioCaptureRunning.load()){
+            capture=std::jthread();
+            audioCaptureRunning.store(false);
+        }
+        if(snap->sourceMode==SourceMode::AudioOnly){
+            webCueActive.store(false,std::memory_order_relaxed);
+            webSourceId.clear();
+            webVideoId.clear();
+        }
+        if(live && mode==Video && snap->sourceMode!=SourceMode::WebOnly && snap->sourceMode!=SourceMode::FileOnly && !audioCaptureRunning.load() && !paused){
+            listen();
+        }
+    }
+    if(prev.finalOnly!=snap->finalOnly){
+        if(snap->finalOnly){
+            tokenGuard.reset();
+            if(floating && mode==Video) floating->applyDisplayState(subState.display());
+        }
+    }
+    if(floating && mode==Video){
+        floating->syncToggles();
+        if(prev.twoLine!=snap->twoLine || prev.previousHoldMs!=snap->previousHoldMs || prev.bilingual!=snap->bilingual || prev.offsetMs!=snap->offsetMs){
+            floating->applyDisplayState(subState.display());
+        }
+    }
+    updateControls();
+    if(persist && device && speed && period){
+        save();
+    }
+    refreshEffectiveStatus();
+}
+
+void Panel::refreshEffectiveStatus(){
+    if(!effectiveLbl) return;
+    const auto cfg=currentSyncConfig();
+    QString sel=cfg.sourceMode==SourceMode::WebOnly?"仅网页":
+        (cfg.sourceMode==SourceMode::FileOnly?"仅文件":
+        (cfg.sourceMode==SourceMode::AudioOnly?"仅声音":"自动"));
+    QString eff;
+    if(cfg.sourceMode==SourceMode::WebOnly){
+        eff=webHasHealthyTrack?QString("网页整轨 · 已备 %1 秒").arg(int(std::lround(webPreparedSec)))
+            :(webCueActive.load()?"网页实时字幕":"等待网页轨道（不采音）");
+    }else if(cfg.sourceMode==SourceMode::FileOnly){
+        eff="等待打开本地视频（不采音）";
+    }else if(cfg.sourceMode==SourceMode::AudioOnly){
+        eff=audioCaptureRunning.load()?"WASAPI 实时语音":"实时语音待机";
+    }else if(webCueActive.load() && webHasHealthyTrack){
+        eff=QString("网页整轨 · 已备 %1 秒").arg(int(std::lround(webPreparedSec)));
+    }else if(webCueActive.load()){
+        eff="网页字幕（DOM/实时）";
+    }else if(audioCaptureRunning.load()){
+        eff="WASAPI 实时语音";
+    }else if(launchedByExtension.load() && !extAudioAuthorized.load()){
+        eff="等待轨道（可授权切换实时语音）";
+    }else{
+        eff="待机";
+    }
+    QString tail=QString(" · %1").arg(SyncConfig::presetLabel(cfg.preset()));
+    if(cfg.finalOnly) tail+=" · 仅定稿(无实时首译)";
+    if(cfg.meetingMode) tail+=" · 会议0缓冲";
+    else if(cfg.effectiveBufferMs()>0) tail+=" · 外部源不可缓冲(实为0)";
+    effectiveLbl->setText(QString("选择:%1 → 实际:%2%3").arg(sel,eff,tail));
+    effectiveLbl->setToolTip(effectiveLbl->text());
+}
+
+void Panel::applyHistoryOp(const IngestResult& res, const QString& kind){
+    if(res.historyOp==HistoryOp::None || res.historyZh.trimmed().isEmpty()) return;
+    auto& bucket=(kind=="video")?videoHistory:((kind=="web")?webHistory:textHistory);
+    const size_t limit=(kind=="video")?500:120;
+    if(res.historyOp==HistoryOp::Update){
+        for(auto& item:bucket){
+            if(item.unitId!=0 && item.unitId==res.historyUnitId && item.historyRev==res.historyEventRev){
+                item.zh=res.historyZh;
+                if(!res.historyEn.isEmpty()) item.en=res.historyEn;
+                if(log) renderHistory();
+                return;
+            }
+        }
+    }
+    // Check duplicate unitId to guarantee strictly one history record per unit.
+    if(res.historyUnitId!=0){
+        for(auto& item:bucket){
+            if(item.unitId==res.historyUnitId){
+                item.zh=res.historyZh;
+                if(!res.historyEn.isEmpty()) item.en=res.historyEn;
+                if(log) renderHistory();
+                return;
+            }
+        }
+    }
+    const qint64 ts=res.historyStartMs>0?res.historyStartMs:(sessionClock.isValid()?sessionClock.elapsed():0);
+    const qint64 endTs=res.historyEndMs.value_or(0);
+    bucket.insert(bucket.begin(),{res.historyEn,res.historyZh,kind,ts,endTs,res.historyUnitId,res.historyEventRev});
+    if(bucket.size()>limit) bucket.pop_back();
+    if(log) renderHistory();
+}
+
+void Panel::handleWebState(const WebPlayerState& st){
+    if(closing) return;
+    const auto cfg=currentSyncConfig();
+    if(cfg.sourceMode==SourceMode::AudioOnly || cfg.sourceMode==SourceMode::FileOnly) return;
+    if(st.sourceId.isEmpty()) return;
+    // Cross-tab isolation: background hidden tabs or other tabs cannot steal an active playing target.
+    if(!webSourceId.isEmpty() && st.sourceId!=webSourceId){
+        if(webPlaying && (st.pageHidden || !st.playing || st.ended)) return;
+        // Only switch target if old source ended, paused, or went stale (> 2 s without heartbeat).
+        const qint64 age=QDateTime::currentMSecsSinceEpoch()-webStateAtMs;
+        if(webPlaying && age<2000 && !st.seek) return;
+        // Explicit target change resets epoch.
+        webSourceId=st.sourceId;
+        webVideoId=st.videoId;
+        webLastEpoch=st.epoch;
+        webLastSeq=0;
+        subState.bindSource(st.sourceId,st.videoId,true);
+    }else if(webSourceId.isEmpty()){
+        webSourceId=st.sourceId;
+        webVideoId=st.videoId;
+        webLastEpoch=st.epoch;
+        webLastSeq=0;
+        subState.bindSource(st.sourceId,st.videoId,true);
+    }
+    if(st.videoId!=webVideoId || st.seek || st.epoch>webLastEpoch){
+        webVideoId=st.videoId;
+        webLastEpoch=st.epoch;
+        webLastSeq=0;
+        subState.bindSource(webSourceId,webVideoId,true);
+        if(floating && mode==Video && !paused) floating->applyDisplayState(subState.display());
+    }
+    webStateAtMs=QDateTime::currentMSecsSinceEpoch();
+    webMissedTicks.store(0);
+    webPlaying=st.playing && !st.paused && !st.ended;
+    webHasHealthyTrack=st.hasTrack && st.trackHealthy;
+    webTrackMode=st.trackMode;
+    webPreparedSec=st.preparedSec;
+    webRate=st.rate;
+    subState.setPlaybackRate(st.rate);
+    subState.setPaused(paused || st.paused || st.buffering, steadyMonoMs());
+    if(st.ended){
+        SubtitleEvent clr;
+        clr.sessionId=subState.currentSessionId();
+        clr.sourceId=webSourceId;
+        clr.mediaId=webVideoId;
+        clr.epoch=subState.currentEpoch();
+        clr.stage=SubtitleStage::Clear;
+        subState.ingest(clr,steadyMonoMs());
+        if(floating && mode==Video) floating->applyDisplayState(subState.display());
+    }
+    // Hysteresis recovery: after 2 consecutive healthy playing heartbeats, stop unneeded audio fallback cleanly.
+    if(cfg.sourceMode==SourceMode::Auto && webHasHealthyTrack && webPlaying){
+        if(webHealthyRecoveryTicks.fetch_add(1)+1>=2 && audioCaptureRunning.load()){
+            capture=std::jthread();
+            audioCaptureRunning.store(false);
+            perfLog.record({steadyMonoMs(),subState.currentSessionId(),subState.currentEpoch(),0,0,"source","recovered_to_web",0,0});
+        }
+    }else if(!webHasHealthyTrack){
+        webHealthyRecoveryTicks.store(0);
+    }
+    refreshEffectiveStatus();
+}
+
+void Panel::handleWebCue(const WebCue& cue){
+    if(closing) return;
+    const auto cfg=currentSyncConfig();
+    if(cfg.sourceMode==SourceMode::AudioOnly || cfg.sourceMode==SourceMode::FileOnly) return;
+    // If desktop did NOT start the session, this is extension-launched (must ask before falling back to WASAPI!).
+    if(!live && mode==Video){
+        launchedByExtension.store(true);
+    }
+    const QString srcId=cue.sourceId.isEmpty()?QString("legacy-web"):cue.sourceId;
+    if(!webSourceId.isEmpty() && srcId!=webSourceId){
+        const qint64 age=QDateTime::currentMSecsSinceEpoch()-webStateAtMs;
+        if(webPlaying && age<2000) return; // Ignore competing background tab.
+    }
+    if(webSourceId!=srcId || webVideoId!=cue.videoId || (cue.protocol>=2 && cue.epoch>webLastEpoch)){
+        webSourceId=srcId;
+        webVideoId=cue.videoId;
+        if(cue.protocol>=2) webLastEpoch=cue.epoch;
+        webLastSeq=0;
+        subState.bindSource(srcId,cue.videoId,true);
+    }
+    if(cue.protocol>=2 && cue.epoch>0 && cue.epoch<webLastEpoch){
+        perfLog.noteLateReject();
+        return; // Drop stale epoch from previous video/seek.
+    }
+    if(cue.protocol>=2 && cue.seq>0 && cue.seq<=webLastSeq){
+        perfLog.noteLateReject();
+        return;
+    }
+    if(cue.protocol>=2 && cue.seq>0) webLastSeq=cue.seq;
+
+    webCueActive.store(true,std::memory_order_relaxed);
+    webCueAtMs.store(QDateTime::currentMSecsSinceEpoch(),std::memory_order_relaxed);
+    webPlaying=cue.playing;
+    if(cue.source.contains("track") || cue.source.contains("asr")) webHasHealthyTrack=true;
+    webTrackMode=cue.source;
+
+    if(mode==Video){
+        if(!live){
+            live=true;paused=false;
+            if(!sessionClock.isValid()) sessionClock.start();
+            hide();
+            if(!floating){
+                floating=new Float(false,styles[Video],{
+                    [this]{pause();},[this]{stop();},[this]{selectArea();},[this]{showHistory();},[this]{save();updateControls();},
+                    [this]{openGlossary();},
+                    [this]{previous=QImage();snapshot();},
+                    [this](int off){auto c=currentSyncConfig();c.offsetMs=off;applySyncConfig(c,true);},
+                    [this](bool mtg){auto c=currentSyncConfig();c.meetingMode=mtg;applySyncConfig(c,false);}
+                });
+                floating->place(QRect());
+            }
+        }
+        if(floating && !paused){
+            // Browser is the single timeline selector for web cues (no double offset on desktop!).
+            const uint64_t uid=nextUnitId.fetch_add(1);
+            SubtitleEvent ev;
+            ev.sessionId=subState.currentSessionId();
+            ev.sourceId=srcId;
+            ev.mediaId=cue.videoId;
+            ev.epoch=subState.currentEpoch();
+            ev.unitId=uid;
+            ev.revision=cue.revision>0?cue.revision:1;
+            ev.stage=SubtitleStage::Final;
+            ev.sourceKind=(cue.source=="web-dom")?SubtitleSourceKind::WebDom:SubtitleSourceKind::WebTrack;
+            ev.clockKind=SubtitleClockKind::DomOrder;
+            ev.startMs=cue.startMs>=0?cue.startMs:qint64(cue.timeSec*1000.0);
+            if(cue.endMs>ev.startMs) ev.endMs=cue.endMs;
+            ev.readyMonoMs=steadyMonoMs();
+            ev.sourceText=cue.en;
+            ev.translatedText=cue.zh;
+            ev.historyRevision=subState.currentHistoryRevision();
+            ev.settingsRev=cfg.settingsRev;
+
+            const auto res=subState.ingest(ev,ev.readyMonoMs);
+            if(res.accepted){
+                floating->contentSynced(cue.en,cue.zh,cue.prevZh,cue.protocol>=2?"● 同频v2":"● 同频");
+                if(!cue.en.isEmpty() && cue.en!=lastWebCueEn){
+                    lastWebCueEn=cue.en;
+                    applyHistoryOp(res,"video");
+                }
+            }
+        }
+    }
+    refreshEffectiveStatus();
+}
+
+void Panel::handleWebClear(const QString& sourceId, uint64_t epoch){
+    // Source-scoped clear: a clear from a background tab or stale epoch MUST NOT wipe the active video!
+    if(!sourceId.isEmpty() && !webSourceId.isEmpty() && sourceId!=webSourceId){
+        perfLog.noteLateReject();
+        return;
+    }
+    if(epoch>0 && webLastEpoch>0 && epoch<webLastEpoch){
+        perfLog.noteLateReject();
+        return;
+    }
+    webCueActive.store(false,std::memory_order_relaxed);
+    webCueAtMs.store(0,std::memory_order_relaxed);
+    webHasHealthyTrack=false;
+    lastWebCueEn.clear();
+    if(floating && mode==Video && !audioCaptureRunning.load()){
+        SubtitleEvent clr;
+        clr.sessionId=subState.currentSessionId();
+        clr.sourceId=webSourceId;
+        clr.mediaId=webVideoId;
+        clr.epoch=subState.currentEpoch();
+        clr.stage=SubtitleStage::Clear;
+        subState.ingest(clr,steadyMonoMs());
+        floating->applyDisplayState(subState.display());
+    }
+    refreshEffectiveStatus();
+}
+
+void Panel::onSyncTick(){
+    const qint64 now=steadyMonoMs();
+    if(subState.expirePrevious(now) && floating && mode==Video){
+        floating->applyDisplayState(subState.display());
+    }
+    if(!live || paused || mode!=Video) return;
+    const auto cfg=currentSyncConfig();
+    if(cfg.sourceMode==SourceMode::WebOnly || cfg.sourceMode==SourceMode::FileOnly || cfg.sourceMode==SourceMode::AudioOnly){
+        return;
+    }
+    // Heartbeat health check for Auto mode (3 missed 500 ms heartbeats = 1.5 s while previously playing).
+    if(webStateAtMs>0){
+        const qint64 age=QDateTime::currentMSecsSinceEpoch()-webStateAtMs;
+        if(age>900 && webPlaying){
+            const int missed=webMissedTicks.fetch_add(1)+1;
+            if(missed>=3 && !audioCaptureRunning.load()){
+                webCueActive.store(false,std::memory_order_relaxed);
+                webHasHealthyTrack=false;
+                // Only auto-start WASAPI if desktop started Auto session with allowAudioFallback OR extension got explicit authorization.
+                if(cfg.allowAudioFallback && (!launchedByExtension.load() || extAudioAuthorized.load())){
+                    perfLog.record({now,subState.currentSessionId(),subState.currentEpoch(),0,0,"source","audio_fallback_after_heartbeat_loss",0,0});
+                    listen();
+                }else if(floating){
+                    floating->state("网页失轨 · 可授权切换实时语音");
+                }
+                refreshEffectiveStatus();
+            }
+        }
+    }
+}
+
+void Panel::translateLocalCuesAround(qint64 mediaMs, double rate){
+    if(localTranslating || localCues.empty()) return;
+    const auto cfg=currentSyncConfig();
+    const qint64 queryMs=mediaMs-cfg.offsetMs;
+    const qint64 aheadMs=qint64(cfg.trackAheadSec*1000.0*std::max(1.0,rate));
+    QStringList batch;
+    std::vector<size_t> idxs;
+    for(size_t i=0;i<localCues.size() && batch.size()<8;++i){
+        if(!localCues[i].zh.isEmpty()) continue;
+        if(localCues[i].endMs<queryMs) continue;
+        if(localCues[i].startMs>queryMs+aheadMs) break;
+        batch<<localCues[i].en;
+        idxs.push_back(i);
+    }
+    if(batch.isEmpty()) return;
+    localTranslating=true;
+    const uint64_t ep=subState.currentEpoch();
+    const int token=bridgeJobs.current();
+    bridgeJobs.push(token,Jobs::Control,[this,ep,batch,idxs](Jobs::Context& ctx){
+        QStringList zhOut;
+        zhOut.reserve(batch.size());
+        for(const auto& line:batch) zhOut<<ctx.engine.sentence(line,false,true);
+        QMetaObject::invokeMethod(this,[this,ep,idxs,zhOut]{
+            localTranslating=false;
+            if(ep!=subState.currentEpoch()) return;
+            for(size_t k=0;k<idxs.size() && k<size_t(zhOut.size());++k){
+                const size_t ci=idxs[k];
+                if(ci<localCues.size()){
+                    localCues[ci].zh=zhOut[int(k)];
+                    SubtitleEvent ev;
+                    ev.sessionId=subState.currentSessionId();
+                    ev.sourceId="local-file";
+                    ev.mediaId=localPlayer?localPlayer->currentVideoPath():QString();
+                    ev.epoch=ep;
+                    ev.unitId=localCues[ci].unitId;
+                    ev.revision=1;
+                    ev.stage=SubtitleStage::Final;
+                    ev.sourceKind=SubtitleSourceKind::LocalTrack;
+                    ev.clockKind=SubtitleClockKind::MediaPts;
+                    ev.startMs=localCues[ci].startMs;
+                    ev.endMs=localCues[ci].endMs;
+                    ev.readyMonoMs=steadyMonoMs();
+                    ev.sourceText=localCues[ci].en;
+                    ev.translatedText=localCues[ci].zh;
+                    ev.historyRevision=subState.currentHistoryRevision();
+                    ev.settingsRev=currentSyncConfig().settingsRev;
+                    subState.ingest(ev,ev.readyMonoMs);
+                }
+            }
+        },Qt::QueuedConnection);
+    });
+}
+
+void Panel::openLocalVideo(QString path){
+    if(path.isEmpty()){
+        path=QFileDialog::getOpenFileName(this,"打开本地视频",QString(),"视频文件 (*.mp4 *.m4v *.mov *.wmv *.avi);;所有文件 (*.*)");
+    }
+    if(path.isEmpty()) return;
+    if(!localPlayer){
+        localPlayer=new LocalMediaWindow({
+            [this](qint64 mediaMs, bool playing, double rate, const QString& subPath, double /*prep*/, bool /*deg*/, const QString& err){
+                if(!err.isEmpty()){
+                    if(floating) floating->state(err);
+                    return;
+                }
+                subState.setPlaybackRate(rate);
+                if(!subPath.isEmpty() && !localCues.empty()){
+                    translateLocalCuesAround(mediaMs,rate);
+                    const double prep=computePreparedSeconds(localCues,mediaMs-currentSyncConfig().offsetMs,rate);
+                    if(localPlayer) localPlayer->setPreparedDisplay(prep,false,QFileInfo(subPath).fileName());
+                    if(subState.selectAtClock(mediaMs,playing,steadyMonoMs()) && floating){
+                        floating->applyDisplayState(subState.display());
+                    }
+                }else if(predecoder){
+                    const auto cfg=currentSyncConfig();
+                    predecoder->updatePlayhead(mediaMs,rate,cfg.audioAheadSec);
+                    const auto st=predecoder->status();
+                    if(localPlayer) localPlayer->setPreparedDisplay(st.preparedSec,st.degraded,st.error.isEmpty()?"音频预解码":st.error);
+                }
+            },
+            [this](qint64 seekMs){
+                subState.advanceEpoch(true);
+                tokenGuard.reset();
+                if(floating) floating->applyDisplayState(subState.display());
+                if(!localCues.empty()){
+                    const uint64_t ep=subState.currentEpoch();
+                    for(const auto& c:localCues){
+                        if(c.zh.isEmpty()) continue;
+                        SubtitleEvent ev;
+                        ev.sessionId=subState.currentSessionId();ev.sourceId="local-file";
+                        ev.mediaId=localPlayer?localPlayer->currentVideoPath():QString();
+                        ev.epoch=ep;ev.unitId=c.unitId;ev.revision=1;ev.stage=SubtitleStage::Final;
+                        ev.sourceKind=SubtitleSourceKind::LocalTrack;ev.clockKind=SubtitleClockKind::MediaPts;
+                        ev.startMs=c.startMs;ev.endMs=c.endMs;ev.readyMonoMs=steadyMonoMs();
+                        ev.sourceText=c.en;ev.translatedText=c.zh;
+                        ev.historyRevision=subState.currentHistoryRevision();ev.settingsRev=currentSyncConfig().settingsRev;
+                        subState.ingest(ev,ev.readyMonoMs);
+                    }
+                }else if(predecoder){
+                    predecoder->seek(seekMs);
+                }
+            },
+            [this](const QString& subPath){
+                localCues.clear();
+                subState.advanceEpoch(true);
+                if(predecoder) predecoder->stop();
+                if(!subPath.isEmpty()){
+                    QString err;
+                    localCues=loadSubtitleFile(subPath,&err);
+                    if(localCues.empty() && !err.isEmpty() && floating) floating->state(err);
+                    else if(localPlayer) translateLocalCuesAround(localPlayer->positionMs(),localPlayer->playbackRate());
+                }else if(localPlayer){
+                    const auto cfg=currentSyncConfig();
+                    predecoder=std::make_unique<MediaPredecoder>([this](uint64_t /*ep*/, Clip clip){
+                        submit(jobs.current(),currentSyncConfig().precise,std::move(clip));
+                    });
+                    predecoder->start(localPlayer->currentVideoPath(),localPlayer->positionMs(),cfg.precise,cfg.draftIntervalMs,cfg.audioAheadSec);
+                }
+            },
+            [this]{
+                if(predecoder) predecoder->stop();
+                localCues.clear();
+                refreshEffectiveStatus();
+            }
+        }, nullptr);
+    }
+    const auto cfg=currentSyncConfig();
+    if(!live){
+        live=true;paused=false;
+        if(!sessionClock.isValid()) sessionClock.start();
+        if(!floating){
+            floating=new Float(false,styles[Video],{
+                [this]{pause();},[this]{stop();},[this]{selectArea();},[this]{showHistory();},[this]{save();updateControls();},
+                [this]{openGlossary();},
+                [this]{previous=QImage();snapshot();},
+                [this](int off){auto c=currentSyncConfig();c.offsetMs=off;applySyncConfig(c,true);},
+                [this](bool mtg){auto c=currentSyncConfig();c.meetingMode=mtg;applySyncConfig(c,false);}
+            });
+            floating->place(QRect());
+        }
+    }
+    // Pause WASAPI when entering dedicated local file playback.
+    if(audioCaptureRunning.load()){capture=std::jthread();audioCaptureRunning.store(false);}
+    subState.bindSource("local-file",path,true);
+    localCues.clear();
+    if(localPlayer->openFile(path,QString(),cfg.effectiveStartupWaitSec())){
+        const QString subPath=localPlayer->currentSubtitlePath();
+        if(!subPath.isEmpty()){
+            QString err;
+            localCues=loadSubtitleFile(subPath,&err);
+            translateLocalCuesAround(0,1.0);
+        }else{
+            predecoder=std::make_unique<MediaPredecoder>([this](uint64_t /*ep*/, Clip clip){
+                submit(jobs.current(),currentSyncConfig().precise,std::move(clip));
+            });
+            predecoder->start(path,0,cfg.precise,cfg.draftIntervalMs,cfg.audioAheadSec);
+        }
+        localPlayer->show();
+        localPlayer->raise();
+        localPlayer->play();
+        refreshEffectiveStatus();
+    }
+}
+
+void Panel::openControlledLive(){
+    auto liveSeg=std::make_shared<std::unique_ptr<Segmenter>>();
+    if(!liveWindow){
+        liveWindow=new ControlledLiveWindow({
+            [this,liveSeg](int64_t ptsMs, std::vector<float> pcm){
+                if(!*liveSeg){
+                    const auto cfg=currentSyncConfig();
+                    *liveSeg=std::make_unique<Segmenter>(cfg.precise,[this,ptsBase=ptsMs](Clip clip){
+                        if(!clip.isBegin && clip.pcm.size()>0){
+                            const qint64 arrivedAt=steadyMonoMs();
+                            const auto cfg2=currentSyncConfig();
+                            const int tok=jobs.current();
+                            jobs.push(tok,clip.final?Jobs::Final:Jobs::Draft,[this,ptsBase,arrivedAt,clip=std::move(clip)](Jobs::Context& ctx){
+                                ctx.engine.setAccel(accelMode.load(std::memory_order_relaxed));
+                                ctx.engine.prepareSpeech(currentSyncConfig().precise);
+                                const auto en=ctx.engine.recognize(clip.pcm,clip.final);
+                                if(en.isEmpty()) return;
+                                const auto zh=ctx.engine.sentence(en,!clip.final,true);
+                                const qint64 readyAt=steadyMonoMs();
+                                const int lat=int(std::max<qint64>(0,readyAt-arrivedAt));
+                                deliver(jobs.current(),[this,ptsBase,clipStart=clip.startSample,clipEnd=clip.endSample,seg=clip.segment,rev=clip.revision,done=clip.final,en,zh,lat,readyAt]{
+                                    if(liveWindow) liveWindow->recordTranslationLatency(lat);
+                                    SubtitleEvent ev;
+                                    ev.sessionId=subState.currentSessionId();ev.sourceId="controlled-live";ev.mediaId="ylv1";
+                                    ev.epoch=subState.currentEpoch();ev.unitId=seg;ev.revision=rev;
+                                    ev.stage=done?SubtitleStage::Final:SubtitleStage::Draft;
+                                    ev.sourceKind=SubtitleSourceKind::ControlledLive;ev.clockKind=SubtitleClockKind::MediaPts;
+                                    ev.startMs=ptsBase+(clipStart*1000/16000);
+                                    ev.endMs=ptsBase+(clipEnd*1000/16000)+1200;
+                                    ev.readyMonoMs=readyAt;ev.sourceText=en;ev.translatedText=zh;
+                                    ev.historyRevision=subState.currentHistoryRevision();ev.settingsRev=currentSyncConfig().settingsRev;
+                                    subState.ingest(ev,readyAt);
+                                });
+                            },clip.segment);
+                        }
+                    },cfg.draftIntervalMs);
+                }
+                for(float s:pcm) (*liveSeg)->push(s);
+            },
+            [this](qint64 presentMediaMs, const LiveSyncMetrics& m){
+                (void)m;
+                if(presentMediaMs>=0 && subState.selectAtClock(presentMediaMs,true,steadyMonoMs()) && liveWindow){
+                    const auto& d=subState.display();
+                    liveWindow->setOverlaySubtitle(d.primaryZh,d.primaryEn,int(d.primaryStartMs));
+                }
+            },
+            [this]{ refreshEffectiveStatus(); }
+        }, nullptr);
+    }
+    const auto cfg=currentSyncConfig();
+    subState.bindSource("controlled-live","ylv1",true);
+    if(liveWindow->startListening(18435,cfg,1.0)){
+        liveWindow->show();
+        liveWindow->raise();
+    }
 }
 void Panel::openDownloader(){
     struct PackItem {
@@ -831,11 +1363,11 @@ void Panel::openDownloader(){
 void Panel::openSettings(){
     RoundedDialog dlg(this,darkMode,"译伴 · 引擎、热键与加速设置");
     dlg.setStyleSheet(dialogStyleSheet());
-    dlg.resize(540,472);
+    dlg.resize(620,560);
     auto* lay=new QVBoxLayout(&dlg);
     lay->setContentsMargins(18,14,18,16);
     lay->setSpacing(12);
-    lay->addLayout(dlg.makeHeader("引擎与偏好设置","2.6.6"));
+    lay->addLayout(dlg.makeHeader("引擎与偏好设置","3.0.0"));
 
     // Segmented 3-tab bar keeping the dialog crisp and compact (~440px instead of 643px).
     auto* tabShell=new QWidget;
@@ -847,11 +1379,11 @@ void Panel::openSettings(){
     tabRow->setContentsMargins(4,4,4,4);
     tabRow->setSpacing(4);
     auto* stack=new QStackedWidget;
-    QPushButton* tabBtns[3]{};
-    const char* tabNames[3]={"引擎与模型","全局快捷键","API 与插件"};
+    QPushButton* tabBtns[4]{};
+    const char* tabNames[4]={"引擎与模型","同步与预设","全局快捷键","API 与插件"};
     auto setTab=[&](int idx){
         stack->setCurrentIndex(idx);
-        for(int i=0;i<3;++i){
+        for(int i=0;i<4;++i){
             const bool on=(i==idx);
             tabBtns[i]->setStyleSheet(on
                 ?(darkMode?"QPushButton{background:#2d3461;color:#e5e1ff;border:1px solid #495291;border-radius:7px;padding:6px;font-weight:700;}"
@@ -860,7 +1392,7 @@ void Panel::openSettings(){
                           :"QPushButton{background:transparent;color:#5c6a88;border:0;border-radius:7px;padding:6px;font-weight:500;}QPushButton:hover{color:#253352;}"));
         }
     };
-    for(int i=0;i<3;++i){
+    for(int i=0;i<4;++i){
         tabBtns[i]=new QPushButton(tabNames[i]);
         tabBtns[i]->setCursor(Qt::PointingHandCursor);
         connect(tabBtns[i],&QPushButton::clicked,&dlg,[&,i]{setTab(i);});
@@ -874,11 +1406,12 @@ void Panel::openSettings(){
     ef->setContentsMargins(4,6,4,4);
     ef->setSpacing(11);
     auto* modeBox=new StyledCombo(darkMode);
-    modeBox->addItem("自动切换（有字幕网页 0 延迟直读，无字幕自动切音频）","auto");
-    modeBox->addItem("仅音频流式（只听声音翻译，不使用插件）","audio");
-    modeBox->addItem("仅网页字幕（需装插件，不打开音频采集）","web");
-    const auto curEm=engineMode.load(std::memory_order_relaxed);
-    modeBox->setCurrentIndex(curEm==EngineMode::AudioOnly?1:(curEm==EngineMode::WebOnly?2:0));
+    modeBox->addItem("自动切换（有字幕网页/文件优先，无轨道按授权切声音）","auto");
+    modeBox->addItem("仅网页字幕（需装插件，禁止采音）","web");
+    modeBox->addItem("仅本地文件（仅绑定打开的视频，禁止系统录音）","file");
+    modeBox->addItem("仅系统声音（只听设备实时语音，忽略网页/文件）","audio");
+    const SyncConfig origSync=currentSyncConfig();
+    modeBox->setCurrentIndex(std::max(0,modeBox->findData(SyncConfig::sourceModeKey(origSync.sourceMode))));
     ef->addRow("字幕来源",modeBox);
 
     auto* accelBox=new StyledCombo(darkMode);
@@ -973,6 +1506,182 @@ void Panel::openSettings(){
     islandRow->addWidget(islandVal,0);
     ef->addRow("灵动岛宽度",islandRow);
     stack->addWidget(pgEngine);
+
+    // ---- Tab 1: 同步与预设 (all 16 SyncConfig controls, scrollable, with unit/range/step/reset) ----
+    SyncConfig draftSync=origSync;
+    auto* syncScroll=new QScrollArea;
+    syncScroll->setWidgetResizable(true);
+    syncScroll->setFrameShape(QFrame::NoFrame);
+    syncScroll->setStyleSheet("QScrollArea{background:transparent;border:0;}");
+    auto* pgSync=new QWidget;
+    pgSync->setStyleSheet("background:transparent;");
+    auto* sv=new QVBoxLayout(pgSync);
+    sv->setContentsMargins(4,4,8,6);
+    sv->setSpacing(9);
+
+    auto* presetRow=new QHBoxLayout;
+    auto* pLbl=new QLabel("速度预设");
+    pLbl->setStyleSheet("font-weight:700;font-size:12.5px;");
+    auto* dlgPreset=new StyledCombo(darkMode);
+    dlgPreset->addItem("跟读优先（快 · 320 ms · 1次确认 · 关精修）","follow");
+    dlgPreset->addItem("均衡（快 · 384 ms · 2次确认 · 开精修）","balanced");
+    dlgPreset->addItem("稳定优先（精 · 448 ms · 3次确认 · 开精修）","stable");
+    dlgPreset->addItem("自定义","custom");
+    auto* resetPageBtn=new QPushButton("恢复本页默认");resetPageBtn->setObjectName("sec");
+    presetRow->addWidget(pLbl);presetRow->addWidget(dlgPreset,1);presetRow->addWidget(resetPageBtn);
+    sv->addLayout(presetRow);
+
+    auto* finalWarn=new QWidget;
+    finalWarn->setStyleSheet(darkMode?"background:#352714;border:1px solid #6b4c1d;border-radius:8px;"
+                                     :"background:#fffbeb;border:1px solid #fde68a;border-radius:8px;");
+    auto* fwl=new QHBoxLayout(finalWarn);fwl->setContentsMargins(10,6,10,6);
+    auto* fwTxt=new QLabel("仅定稿已开启：需要等句末，实时首译指标不适用。");
+    fwTxt->setWordWrap(true);
+    fwTxt->setStyleSheet(QString("font-size:11.5px;border:0;background:transparent;color:%1;").arg(darkMode?"#fcd34d":"#92400e"));
+    auto* restoreDraftBtn=new QPushButton("恢复暂译");restoreDraftBtn->setObjectName("sec");
+    fwl->addWidget(fwTxt,1);fwl->addWidget(restoreDraftBtn);
+    sv->addWidget(finalWarn);
+
+    auto makeSection=[&](const QString& title){
+        auto* grp=new QGroupBox(title);
+        grp->setStyleSheet(QString("QGroupBox{font-weight:700;font-size:12px;color:%1;border:1px solid %2;border-radius:9px;margin-top:8px;padding:10px 8px 6px;}QGroupBox::title{subcontrol-origin:margin;left:10px;padding:0 4px;}")
+            .arg(darkMode?"#c5cff2":"#334155",darkMode?"#2f3961":"#dfe4f4"));
+        auto* fl=new QFormLayout(grp);fl->setSpacing(7);
+        sv->addWidget(grp);
+        return fl;
+    };
+    auto makeSpinSlider=[&](QFormLayout* fl,const QString& label,int minV,int maxV,int step,int defV,const QString& suffix,int* target,std::function<void()> onChange={}){
+        auto* w=new QWidget;
+        auto* h=new QHBoxLayout(w);h->setContentsMargins(0,0,0,0);h->setSpacing(6);
+        auto* sl=new QSlider(Qt::Horizontal);
+        sl->setRange(minV,maxV);sl->setSingleStep(step);sl->setPageStep(step);
+        auto* sp=new QSpinBox;
+        sp->setRange(minV,maxV);sp->setSingleStep(step);sp->setSuffix(suffix);sp->setMinimumWidth(86);
+        auto* rst=new QPushButton("重置");rst->setObjectName("sec");rst->setFixedWidth(44);
+        int init=SyncConfig::snapInt(*target,minV,maxV,step);
+        sl->setValue(init);sp->setValue(init);
+        connect(sl,&QSlider::valueChanged,&dlg,[sp,minV,maxV,step,target,onChange](int v){
+            int sn=SyncConfig::snapInt(v,minV,maxV,step);
+            if(sp->value()!=sn){sp->blockSignals(true);sp->setValue(sn);sp->blockSignals(false);}
+            *target=sn;
+            if(onChange) onChange();
+        });
+        connect(sp,qOverload<int>(&QSpinBox::valueChanged),&dlg,[sl,minV,maxV,step,target,onChange](int v){
+            int sn=SyncConfig::snapInt(v,minV,maxV,step);
+            if(sl->value()!=sn){sl->blockSignals(true);sl->setValue(sn);sl->blockSignals(false);}
+            *target=sn;
+            if(onChange) onChange();
+        });
+        connect(rst,&QPushButton::clicked,&dlg,[sp,defV]{sp->setValue(defV);});
+        h->addWidget(sl,1);h->addWidget(sp);h->addWidget(rst);
+        fl->addRow(label,w);
+        return sp;
+    };
+
+    auto* fSrc=makeSection("来源与接管");
+    auto* chkFallback=new QCheckBox("桌面主动启动自动模式且无轨道时，允许系统声音接管");
+    chkFallback->setChecked(draftSync.allowAudioFallback);
+    fSrc->addRow(chkFallback);
+
+    auto* fRec=makeSection("录播预译");
+    auto* spTrackAhead=makeSpinSlider(fRec,"有字幕提前翻译",5,120,5,45," 秒",&draftSync.trackAheadSec);
+    auto* spAudioAhead=makeSpinSlider(fRec,"无字幕提前识别",5,60,5,20," 秒",&draftSync.audioAheadSec);
+    auto* spStartupWait=makeSpinSlider(fRec,"文件开场最多等待",0,10,1,3," 秒",&draftSync.startupWaitSec);
+
+    auto* fLive=makeSection("实时语音（下个语音段生效）");
+    auto* chkPrecise=new QCheckBox("精细识别（small.en，更准但更慢；关为 base.en）");
+    chkPrecise->setChecked(draftSync.precise);
+    fLive->addRow(chkPrecise);
+    QSpinBox *spDraftMs=nullptr, *spConf=nullptr;
+    auto* chkRefine=new QCheckBox("空闲时精修本地定稿（单在途 ≤ 2400 ms，忙时自动跳过）");
+    chkRefine->setChecked(draftSync.refine);
+    auto syncDlgPresetDisplay=[&]{
+        SpeedPreset p=draftSync.preset();
+        dlgPreset->blockSignals(true);
+        dlgPreset->setCurrentIndex(p==SpeedPreset::FollowFirst?0:(p==SpeedPreset::Balanced?1:(p==SpeedPreset::StableFirst?2:3)));
+        dlgPreset->blockSignals(false);
+    };
+    spDraftMs=makeSpinSlider(fLive,"暂译更新间隔",256,768,64,384," ms",&draftSync.draftIntervalMs,syncDlgPresetDisplay);
+    spConf=makeSpinSlider(fLive,"关键内容确认次数",1,3,1,2," 次",&draftSync.confirmations,syncDlgPresetDisplay);
+    fLive->addRow(chkRefine);
+
+    auto* fBuf=makeSection("同步观看（仅可控实时音画生效）");
+    auto* bufModeBox=new StyledCombo(darkMode);
+    bufModeBox->addItem("关闭（实际延迟 0 ms）","off");
+    bufModeBox->addItem("固定缓冲（按下方目标延迟）","fixed");
+    bufModeBox->addItem("自适应缓冲（初始值，按 P95+200 ms 微调）","adaptive");
+    bufModeBox->setCurrentIndex(std::max(0,bufModeBox->findData(SyncConfig::bufferModeKey(draftSync.bufferMode))));
+    fBuf->addRow("音画缓冲方式",bufModeBox);
+    auto* spBufferMs=makeSpinSlider(fBuf,"音画缓冲时长",500,5000,250,2000," ms",&draftSync.bufferMs);
+    auto* chkMeeting=new QCheckBox("本次会议模式（会话开关，强制零缓冲零起播等待，不写入偏好）");
+    chkMeeting->setChecked(draftSync.meetingMode);
+    fBuf->addRow(chkMeeting);
+    auto syncBufEnabled=[&]{
+        const bool canBuf=(bufModeBox->currentData().toString()!="off") && !chkMeeting->isChecked();
+        spBufferMs->setEnabled(canBuf);
+        spBufferMs->setToolTip(chkMeeting->isChecked()?"本次会议模式已强制缓冲为 0":(bufModeBox->currentData().toString()=="off"?"缓冲方式为关闭，实际为 0":"仅对可控实时音画生效"));
+    };
+    connect(bufModeBox,&QComboBox::currentIndexChanged,&dlg,syncBufEnabled);
+    connect(chkMeeting,&QCheckBox::toggled,&dlg,syncBufEnabled);
+    syncBufEnabled();
+
+    auto* fDisp=makeSection("字幕显示（立即生效）");
+    auto* spOffset=makeSpinSlider(fDisp,"字幕时间偏移",-2000,2000,50,0," ms",&draftSync.offsetMs);
+    spOffset->setToolTip("负数提前，正数延后；仅对有呈现时间轴的内容生效");
+    auto* chkFinalOnly=new QCheckBox("仅显示定稿（跳过实时暂译，需等句末）");
+    chkFinalOnly->setChecked(draftSync.finalOnly);
+    auto* chkTwoLine=new QCheckBox("双行保留上句");
+    chkTwoLine->setChecked(draftSync.twoLine);
+    auto* spPrevHold=makeSpinSlider(fDisp,"上句最多保留",0,5000,250,2000," ms",&draftSync.previousHoldMs);
+    auto* chkBilingual=new QCheckBox("显示中英双语（关则主行仅中文；次行始终仅中文）");
+    chkBilingual->setChecked(draftSync.bilingual);
+    fDisp->addRow(chkFinalOnly);
+    fDisp->addRow(chkTwoLine);
+    fDisp->addRow(chkBilingual);
+    finalWarn->setVisible(chkFinalOnly->isChecked());
+    connect(chkFinalOnly,&QCheckBox::toggled,&dlg,[finalWarn](bool on){finalWarn->setVisible(on);});
+    connect(restoreDraftBtn,&QPushButton::clicked,&dlg,[chkFinalOnly]{chkFinalOnly->setChecked(false);});
+
+    connect(chkFallback,&QCheckBox::toggled,&dlg,[&](bool on){draftSync.allowAudioFallback=on;});
+    connect(chkPrecise,&QCheckBox::toggled,&dlg,[&](bool on){draftSync.precise=on;syncDlgPresetDisplay();});
+    connect(chkRefine,&QCheckBox::toggled,&dlg,[&](bool on){draftSync.refine=on;syncDlgPresetDisplay();});
+    connect(dlgPreset,&QComboBox::currentIndexChanged,&dlg,[&]{
+        const QString k=dlgPreset->currentData().toString();
+        if(k=="custom") return;
+        if(k=="follow") draftSync.applyPreset(SpeedPreset::FollowFirst);
+        else if(k=="balanced") draftSync.applyPreset(SpeedPreset::Balanced);
+        else if(k=="stable") draftSync.applyPreset(SpeedPreset::StableFirst);
+        chkPrecise->blockSignals(true);chkPrecise->setChecked(draftSync.precise);chkPrecise->blockSignals(false);
+        chkRefine->blockSignals(true);chkRefine->setChecked(draftSync.refine);chkRefine->blockSignals(false);
+        spDraftMs->setValue(draftSync.draftIntervalMs);
+        spConf->setValue(draftSync.confirmations);
+    });
+    connect(resetPageBtn,&QPushButton::clicked,&dlg,[&]{
+        SyncConfig def;
+        draftSync=def;
+        draftSync.meetingMode=chkMeeting->isChecked();
+        chkFallback->setChecked(def.allowAudioFallback);
+        spTrackAhead->setValue(def.trackAheadSec);
+        spAudioAhead->setValue(def.audioAheadSec);
+        spStartupWait->setValue(def.startupWaitSec);
+        chkPrecise->setChecked(def.precise);
+        spDraftMs->setValue(def.draftIntervalMs);
+        spConf->setValue(def.confirmations);
+        chkRefine->setChecked(def.refine);
+        bufModeBox->setCurrentIndex(bufModeBox->findData(SyncConfig::bufferModeKey(def.bufferMode)));
+        spBufferMs->setValue(def.bufferMs);
+        spOffset->setValue(def.offsetMs);
+        chkFinalOnly->setChecked(def.finalOnly);
+        chkTwoLine->setChecked(def.twoLine);
+        spPrevHold->setValue(def.previousHoldMs);
+        chkBilingual->setChecked(def.bilingual);
+        syncDlgPresetDisplay();
+        syncBufEnabled();
+    });
+    syncDlgPresetDisplay();
+    sv->addStretch();
+    syncScroll->setWidget(pgSync);
+    stack->addWidget(syncScroll);
 
     // ---- Tab 1: 全局快捷键 (2×2 compact grid) ----
     auto* pgKeys=new QWidget;
@@ -1093,7 +1802,24 @@ void Panel::openSettings(){
     connect(ok,&QPushButton::clicked,&dlg,&QDialog::accept);
     if(dlg.exec()==QDialog::Accepted){
         const QString m=modeBox->currentData().toString();
-        const auto newEm=m=="audio"?EngineMode::AudioOnly:(m=="web"?EngineMode::WebOnly:EngineMode::Auto);
+        draftSync.sourceMode=SyncConfig::parseSourceMode(m);
+        draftSync.allowAudioFallback=chkFallback->isChecked();
+        draftSync.trackAheadSec=spTrackAhead->value();
+        draftSync.audioAheadSec=spAudioAhead->value();
+        draftSync.startupWaitSec=spStartupWait->value();
+        draftSync.precise=chkPrecise->isChecked();
+        draftSync.draftIntervalMs=spDraftMs->value();
+        draftSync.confirmations=spConf->value();
+        draftSync.refine=chkRefine->isChecked();
+        draftSync.bufferMode=SyncConfig::parseBufferMode(bufModeBox->currentData().toString());
+        draftSync.bufferMs=spBufferMs->value();
+        draftSync.offsetMs=spOffset->value();
+        draftSync.finalOnly=chkFinalOnly->isChecked();
+        draftSync.twoLine=chkTwoLine->isChecked();
+        draftSync.previousHoldMs=spPrevHold->value();
+        draftSync.bilingual=chkBilingual->isChecked();
+        draftSync.meetingMode=chkMeeting->isChecked();
+
         const auto newAm=accelBox->currentData().toString()=="cpu"?AccelMode::CpuOnly:AccelMode::Auto;
         const QString tk=transBox->currentData().toString();
         auto newTk=tk=="custom"?TranslatorKind::CustomApi:(tk=="argos"?TranslatorKind::LocalArgos:TranslatorKind::LocalLlm);
@@ -1105,7 +1831,6 @@ void Panel::openSettings(){
         llmForText.store(llmTextCheck->isChecked(),std::memory_order_relaxed);
         styles[0].idleWidth=std::clamp(islandSlider->value(),80,220);
         if(floating) floating->syncIdleWidth();
-        engineMode.store(newEm,std::memory_order_relaxed);
         accelMode.store(newAm,std::memory_order_relaxed);
         translatorKind.store(newTk,std::memory_order_relaxed);
         {
@@ -1119,14 +1844,10 @@ void Panel::openSettings(){
             hotkeySeqs[k]=hkEdits[k]->keySequence().toString(QKeySequence::PortableText).trimmed();
         }
         registerHotkeys(true);
-        if(newEm==EngineMode::AudioOnly){
-            webCueActive.store(false,std::memory_order_relaxed);
-            webCueAtMs.store(0,std::memory_order_relaxed);
-        }
         syncLocalLlm(modelChanged);
         jobs.push(jobs.current(),Jobs::Control,[a=newAm](auto& ctx){ctx.engine.setAccel(a);});
-        save();
-        if(hint) hint->setText("已保存引擎、热键与加速设置");
+        applySyncConfig(draftSync,true);
+        if(hint) hint->setText("已保存同步、引擎、热键与加速设置");
     }else{
         styles[0].idleWidth=prevIdleWidth;
         if(floating) floating->syncIdleWidth();
@@ -1448,6 +2169,7 @@ void Panel::showHistory(){
         });
         connect(clear,&QPushButton::clicked,this,[this]{
             ++historyRevision;
+            subState.markHistoryCleared();
             undoKind=historyFilter;
             if(historyFilter=="video"){undoHistory=videoHistory;videoHistory.clear();}
             else if(historyFilter=="web"){undoHistory=webHistory;webHistory.clear();lastHistoryPage.clear();}
@@ -1530,6 +2252,7 @@ void Panel::showHistory(){
             if(targetItem.kind=="video") eraseFrom(videoHistory);
             else if(targetItem.kind=="web") eraseFrom(webHistory);
             else eraseFrom(textHistory);
+            if(targetItem.unitId!=0) subState.markHistoryUnitDeleted(targetItem.unitId);
             renderHistory();
         });
 
@@ -1779,23 +2502,47 @@ void Panel::videoKey(){
     stop(false);switchTo(Video);save();start();
 }
 void Panel::submit(int token,bool best,Clip clip){
-    // Skip Whisper + translation for drafts when final-only mode is active.
-    if(!clip.final && skipDrafts.load(std::memory_order_relaxed))return;
-    // In Auto mode, yield cleanly to 0-latency web subtitle cues while they are active.
-    const auto em=engineMode.load(std::memory_order_relaxed);
-    if(em==EngineMode::WebOnly) return;
-    if(em==EngineMode::Auto && webCueActive.load(std::memory_order_relaxed)){
+    const auto cfg=currentSyncConfig();
+    if(cfg.sourceMode==SourceMode::WebOnly || cfg.sourceMode==SourceMode::FileOnly) return;
+    if(cfg.sourceMode==SourceMode::Auto && webCueActive.load(std::memory_order_relaxed)){
         const qint64 age=QDateTime::currentMSecsSinceEpoch()-webCueAtMs.load(std::memory_order_relaxed);
         if(age<3500) return;
         webCueActive.store(false,std::memory_order_relaxed);
     }
+    const uint64_t sid=subState.currentSessionId();
+    const uint64_t ep=subState.currentEpoch();
+    const uint64_t hRev=subState.currentHistoryRevision();
+    const qint64 startMs=(clip.startSample>=0)?(clip.startSample*1000/16000):0;
+
+    // Immediate onset notification rolls previous sentence to row 2 before Whisper completes.
+    if(clip.isBegin){
+        perfLog.record({steadyMonoMs(),sid,ep,clip.segment,clip.revision,"begin","vad_onset",jobs.stats().queueDepth,0});
+        deliver(token,[this,sid,ep,seg=clip.segment,rev=clip.revision,startMs,sRev=cfg.settingsRev]{
+            SubtitleEvent ev;
+            ev.sessionId=sid;ev.sourceId="audio";ev.mediaId="wasapi";ev.epoch=ep;
+            ev.unitId=seg;ev.revision=rev;ev.stage=SubtitleStage::Begin;
+            ev.sourceKind=SubtitleSourceKind::Audio;ev.clockKind=SubtitleClockKind::MonotonicSample;
+            ev.startMs=startMs;ev.readyMonoMs=steadyMonoMs();ev.historyRevision=subState.currentHistoryRevision();ev.settingsRev=sRev;
+            auto res=subState.ingest(ev,ev.readyMonoMs);
+            if(res.displayChanged && floating && mode==Video) floating->applyDisplayState(subState.display());
+        });
+        return;
+    }
+
+    // Skip Whisper + translation for drafts when final-only mode is active.
+    if(!clip.final && (skipDrafts.load(std::memory_order_relaxed) || cfg.finalOnly)) return;
+
     auto kind=clip.final?Jobs::Final:Jobs::Draft;
     auto accel=accelMode.load(std::memory_order_relaxed);
     auto ocfg=activeTranslatorConfig();
     const bool isLocalLlm=(translatorKind.load(std::memory_order_relaxed)==TranslatorKind::LocalLlm);
-    jobs.push(token,kind,[this,token,best,accel,ocfg,isLocalLlm,clip=std::move(clip),key=historyRevision.load()](Jobs::Context& ctx){
+    const bool usePrecise=cfg.precise || best;
+    const int reqConfirm=cfg.confirmations;
+    const bool wantRefine=cfg.refine && clip.final && ocfg.enabled && (!isLocalLlm || localLlm.isReady());
+
+    jobs.push(token,kind,[this,token,usePrecise,reqConfirm,wantRefine,accel,ocfg,isLocalLlm,sid,ep,hRev,startMs,sRev=cfg.settingsRev,clip=std::move(clip)](Jobs::Context& ctx){
         ctx.engine.setAccel(accel);
-        ctx.engine.prepareSpeech(best);
+        ctx.engine.prepareSpeech(usePrecise);
         QString whisperHint=ctx.lastFinalEn.right(80);
         if(whisperHint.isEmpty()){
             const auto gWords=Engine::glossaryPromptWords(10);
@@ -1805,7 +2552,6 @@ void Panel::submit(int token,bool best,Clip clip){
         if(en.isEmpty() || jobs.current()!=token)return;
         QString prevEnForLlm,prevZhForLlm;
         if(clip.final){
-            // Trim 1-3 duplicated boundary words across adaptive hard-cut overlaps.
             prevEnForLlm=ctx.lastFinalEn;
             prevZhForLlm=ctx.lastFinalZh;
             QString clean=Engine::mergeOverlap(ctx.lastFinalEn,en);
@@ -1818,39 +2564,88 @@ void Panel::submit(int token,bool best,Clip clip){
             ctx.lastDraftSeg=clip.segment;
             ctx.lastDraftEn=en;
         }
-        QString zh;
-        if(clip.final && ocfg.enabled && (!isLocalLlm || localLlm.isReady())){
-            PromptContext pc{prevEnForLlm,prevZhForLlm,Engine::matchingTerms(en)};
-            zh=translateOnline(ocfg,en,true,2400,pc);
-            if(zh.isEmpty() && isLocalLlm) localLlm.markFailed();
-        }
-        if(zh.isEmpty()) zh=ctx.engine.sentence(en,!clip.final,true);
+        // Main fast path ALWAYS uses local Argos immediately (never stalls 2400 ms waiting on LLM!).
+        QString zh=ctx.engine.sentence(en,!clip.final,true);
         if(clip.final) ctx.lastFinalZh=zh;
         const QString dev=ctx.engine.activeDevice();
-        deliver(token,[this,en,zh,dev,done=clip.final,segment=clip.segment,key]{
-            Pairs rows{{en,zh}};
-            if(floating){
-                floating->content(rows,done,false,segment);
+        const int rToken=refineLane.current();
+        const bool overloaded=jobs.isOverloaded();
+        perfLog.record({steadyMonoMs(),sid,ep,clip.segment,clip.revision,clip.final?"final":"draft",
+                        dev.startsWith("GPU")?"GPU":"CPU",jobs.stats().queueDepth,int(jobs.stats().lastQueueWaitMs)});
+
+        deliver(token,[this,en,zh,dev,done=clip.final,segment=clip.segment,rev=clip.revision,
+                       sid,ep,hRev,startMs,sRev,reqConfirm,wantRefine,overloaded,rToken,ocfg,isLocalLlm,prevEnForLlm,prevZhForLlm]{
+            QString shownEn=en, shownZh=zh;
+            if(!done){
+                tokenGuard.filterDraft(segment,reqConfirm,en,zh,shownEn,shownZh);
+                if(shownZh.trimmed().isEmpty()) return; // Hold unconfirmed sensitive token flip.
+            }else{
+                tokenGuard.clearUnit(segment);
+            }
+            SubtitleEvent ev;
+            ev.sessionId=sid;ev.sourceId="audio";ev.mediaId="wasapi";ev.epoch=ep;
+            ev.unitId=segment;ev.revision=rev;ev.stage=done?SubtitleStage::Final:SubtitleStage::Draft;
+            ev.sourceKind=SubtitleSourceKind::Audio;ev.clockKind=SubtitleClockKind::MonotonicSample;
+            ev.startMs=startMs;ev.readyMonoMs=steadyMonoMs();ev.sourceText=shownEn;ev.translatedText=shownZh;
+            ev.historyRevision=hRev;ev.settingsRev=sRev;
+
+            const auto res=subState.ingest(ev,ev.readyMonoMs);
+            if(!res.accepted){perfLog.noteLateReject();return;}
+            if(res.displayChanged && floating && mode==Video){
+                floating->applyDisplayState(subState.display());
                 if(done) floating->state(dev.startsWith("GPU")?"GPU 实时同传":"CPU 实时同传");
             }
-            if(done && key==historyRevision)remember(rows,"video",true);
+            if(done) applyHistoryOp(res,"video");
+
+            // Optional single-inflight background refinement (2400 ms hard timeout, skipped on overload).
+            if(done && wantRefine && !overloaded && !refineLane.circuitOpen()){
+                refineLane.submit(rToken,segment,
+                    [this,ocfg,isLocalLlm,en,prevEnForLlm,prevZhForLlm]()->QString{
+                        PromptContext pc{prevEnForLlm,prevZhForLlm,Engine::matchingTerms(en)};
+                        QString refined=translateOnline(ocfg,en,true,2400,pc);
+                        if(refined.isEmpty() && isLocalLlm) localLlm.markFailed();
+                        return refined;
+                    },
+                    [this,sid,ep,segment,rev,hRev,sRev,en,startMs](QString refinedZh){
+                        deliver(jobs.current(),[this,sid,ep,segment,rev,hRev,sRev,en,refinedZh,startMs]{
+                            SubtitleEvent revEv;
+                            revEv.sessionId=sid;revEv.sourceId="audio";revEv.mediaId="wasapi";revEv.epoch=ep;
+                            revEv.unitId=segment;revEv.revision=rev+1000;revEv.stage=SubtitleStage::Refined;
+                            revEv.sourceKind=SubtitleSourceKind::Audio;revEv.clockKind=SubtitleClockKind::MonotonicSample;
+                            revEv.startMs=startMs;revEv.readyMonoMs=steadyMonoMs();
+                            revEv.sourceText=en;revEv.translatedText=refinedZh;
+                            revEv.historyRevision=hRev;revEv.settingsRev=sRev;
+                            const auto r=subState.ingest(revEv,revEv.readyMonoMs);
+                            if(!r.accepted){perfLog.noteLateReject();return;}
+                            if(r.displayChanged && floating && mode==Video) floating->applyDisplayState(subState.display());
+                            applyHistoryOp(r,"video");
+                        });
+                    });
+            }
         });
-    });
+    },clip.segment);
 }
 void Panel::listen(){
+    const auto cfg=currentSyncConfig();
+    if(cfg.sourceMode==SourceMode::WebOnly || cfg.sourceMode==SourceMode::FileOnly) return;
     int token=jobs.current();
-    bool best=speed->currentIndex()==1;
+    bool best=cfg.precise;
+    int draftMs=cfg.draftIntervalMs;
     auto id=device->currentData().toString();
     auto accel=accelMode.load(std::memory_order_relaxed);
+    subState.bindSource("audio","wasapi",true);
+    audioCaptureRunning.store(true);
+    refreshEffectiveStatus();
     jobs.push(token,Jobs::Control,[best,accel](auto& ctx){ctx.engine.setAccel(accel);ctx.engine.prepareSpeech(best);});
-    capture=std::jthread([this,token,best,id](std::stop_token stop){
+    capture=std::jthread([this,token,best,draftMs,id](std::stop_token stop){
         try {
             loopback(stop,id,best,{
                 [this,token,best](Clip clip){submit(token,best,std::move(clip));},
                 [this,token](float peak){deliver(token,[this,peak]{if(floating)floating->level(peak);});},
                 [this,token](QString){deliver(token,[this]{if(floating)floating->state("等待英文声音");});}
-            });
+            },draftMs);
         } catch(const std::exception& e){
+            audioCaptureRunning.store(false);
             fail(token,"无法读取播放设备，请确认耳机或扬声器可用。\n"+QString::fromUtf8(e.what()));
         }
     });
@@ -1858,16 +2653,25 @@ void Panel::listen(){
 void Panel::start(){
     if(previewAudioOn) stopAudioPreview();
     live=true;paused=false;
+    launchedByExtension.store(false);
+    extAudioAuthorized.store(false);
+    subState.resetSession(sessionSeq.fetch_add(1)+1);
+    tokenGuard.reset();
+    refineLane.resetCircuit();
     if(!sessionClock.isValid()) sessionClock.start();
     hide();
     floating=new Float(mode==Web,styles[mode],{
         [this]{pause();},[this]{stop();},[this]{selectArea();},[this]{showHistory();},[this]{save();updateControls();},
         [this]{openGlossary();},
-        [this]{previous=QImage();if(floating)floating->setScanning(true);snapshot();}
+        [this]{previous=QImage();if(floating)floating->setScanning(true);snapshot();},
+        [this](int off){auto c=currentSyncConfig();c.offsetMs=off;applySyncConfig(c,true);},
+        [this](bool mtg){auto c=currentSyncConfig();c.meetingMode=mtg;applySyncConfig(c,false);}
     });
     floating->place(mode==Web?region:QRect());
     if(mode==Video){
-        if(engineMode==EngineMode::WebOnly) floating->state("等待网页字幕…");
+        const auto cfg=currentSyncConfig();
+        if(cfg.sourceMode==SourceMode::WebOnly) floating->state("等待网页字幕（不采音）…");
+        else if(cfg.sourceMode==SourceMode::FileOnly) floating->state("请选择本地视频文件…");
         else listen();
     }
     else{
@@ -1894,28 +2698,50 @@ void Panel::pause(){
     if(!live)return;
     paused=!paused;
     jobs.cancel();
+    refineLane.cancel();
+    subState.setPaused(paused,steadyMonoMs());
     floating->setPaused(paused);
     if(paused){
-        ticker.stop();capture=std::jthread();
+        ticker.stop();capture=std::jthread();audioCaptureRunning.store(false);
         previous=QImage();
     }else if(mode==Web){
         ticker.start(period->currentData().toInt());
         snapshot();
-    }else listen();
+    }else{
+        const auto cfg=currentSyncConfig();
+        if(cfg.sourceMode!=SourceMode::WebOnly && cfg.sourceMode!=SourceMode::FileOnly) listen();
+    }
+    refreshEffectiveStatus();
 }
 void Panel::stop(bool restore){
     if(!live && !selectingPending && pads.empty() && restore){restoreWindow();return;}
     live=false; paused=false;selectingPending=false;targetWindow=nullptr;
     webCueActive.store(false,std::memory_order_relaxed);
     webCueAtMs.store(0,std::memory_order_relaxed);
+    webSourceId.clear();webVideoId.clear();webLastEpoch=0;webLastSeq=0;webHasHealthyTrack=false;webPlaying=false;
+    webMissedTicks.store(0);webHealthyRecoveryTicks.store(0);webStateAtMs=0;
+    launchedByExtension.store(false);extAudioAuthorized.store(false);
+    audioCaptureRunning.store(false);
     lastWebCueEn.clear();
+    // Session-only meeting mode clears on session exit without altering saved buffer preference.
+    auto cur=currentSyncConfig();
+    if(cur.meetingMode){cur.meetingMode=false;syncStore.update(cur);styles[0].meetingMode=false;}
     typing.stop();ticker.stop();
     jobs.cancel();
+    refineLane.cancel();
+    tokenGuard.reset();
+    subState.resetSession(sessionSeq.fetch_add(1)+1);
+    if(predecoder) predecoder->stop();
+    if(liveWindow){liveWindow->stop();liveWindow->hide();}
+    if(localPlayer){localPlayer->pause();localPlayer->hide();}
+    localCues.clear();
+    localTranslating=false;
     capture=std::jthread();
     removePads();
     if(outline){outline->hide();outline->deleteLater();outline=nullptr;}
     display=nullptr;region=QRect();previous=QImage();lastHistoryPage.clear();
     if(floating){floating->hide();floating->deleteLater();floating=nullptr;}
+    refreshEffectiveStatus();
     if(restore){refreshDevices();restoreWindow();}
 }
 void Panel::restoreWindow(){

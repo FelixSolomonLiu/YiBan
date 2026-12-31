@@ -70,25 +70,29 @@ Panel::Panel():
     QWidget(nullptr,Qt::Window|Qt::FramelessWindowHint|Qt::WindowMinimizeButtonHint),
     prefs(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/preferences.ini",QSettings::IniFormat),
     lake("assets/lake.png"),jobs([this](int token,QString text){fail(token,text);}),
-    bridgeJobs([](int,QString){}) {
+    bridgeJobs([](int,QString){}),bridgeFastJobs([](int,QString){}) {
     setAttribute(Qt::WA_TranslucentBackground);
     setMinimumSize(540,360);
     resize(std::max(540,prefs.value("window/width",608).toInt()),
            std::max(360,prefs.value("window/height",644).toInt()));
     setWindowTitle("译伴 · 实时翻译");
+    const SyncConfig loadedSync=loadSyncConfig(prefs,prefs.fileName(),&configWarnings);
+    syncStore.update(loadedSync);
+    subState.applyConfig(loadedSync);
     for(int i=0;i<2;i++){
         QString prefix=i?"page/":"video/";
-        styles[i].dual=prefs.value(prefix+"bilingual",true).toBool();
+        styles[i].dual=i?prefs.value(prefix+"bilingual",true).toBool():loadedSync.bilingual;
         styles[i].px=std::clamp(prefs.value(prefix+"size",styles[i].px).toInt(),i?12:16,i?34:46);
     }
     styles[0].opacity=std::clamp(prefs.value("video/opacity",82).toInt(),45,100);
     styles[0].idleWidth=std::clamp(prefs.value("video/idleWidth",135).toInt(),80,220);
-    // Schema 3: default to true real-time streaming (finalOnly=false) with two-line rolling context.
-    const int pacingSchema=prefs.value("video/pacingSchema",1).toInt();
-    styles[0].finalOnly=pacingSchema<3?false:prefs.value("video/finalOnly",false).toBool();
-    styles[0].twoLine=pacingSchema<2?true:prefs.value("video/twoLine",true).toBool();
-    const QString em=prefs.value("engine/mode","auto").toString();
-    engineMode.store(em=="audio"?EngineMode::AudioOnly:(em=="web"?EngineMode::WebOnly:EngineMode::Auto),std::memory_order_relaxed);
+    styles[0].finalOnly=loadedSync.finalOnly;
+    styles[0].twoLine=loadedSync.twoLine;
+    styles[0].offsetMs=loadedSync.offsetMs;
+    styles[0].previousHoldMs=loadedSync.previousHoldMs;
+    styles[0].meetingMode=false;
+    engineMode.store(loadedSync.sourceMode==SourceMode::AudioOnly?EngineMode::AudioOnly:
+        (loadedSync.sourceMode==SourceMode::WebOnly?EngineMode::WebOnly:EngineMode::Auto),std::memory_order_relaxed);
     accelMode.store(prefs.value("engine/accel","auto").toString()=="cpu"?AccelMode::CpuOnly:AccelMode::Auto,std::memory_order_relaxed);
     llmForText.store(prefs.value("engine/llmForText",false).toBool(),std::memory_order_relaxed);
     preferredLlmModel=prefs.value("engine/llmModel","").toString();
@@ -153,11 +157,14 @@ Panel::Panel():
     typing.setSingleShot(true);
     connect(&typing,&QTimer::timeout,this,[this]{runText();});
     connect(&ticker,&QTimer::timeout,this,[this]{snapshot();});
+    syncTicker.setInterval(500);
+    connect(&syncTicker,&QTimer::timeout,this,[this]{onSyncTick();});
+    syncTicker.start();
     connect(qApp,&QApplication::screenRemoved,this,[this](QScreen* screen){
         if((live && display==screen) || !pads.empty()) stop();
     });
     tray.setIcon(windowIcon());
-    tray.setToolTip("译伴 2.6.6 · 纯本地双引擎同频翻译");
+    tray.setToolTip("译伴 3.0 · 字幕同步与本地双引擎");
     menu.addAction("返回主窗口",this,[this]{activateSession();});
     hotkeyMenuActs[0]=menu.addAction("视频翻译    "+formatHotkeyDisplay(hotkeySeqs[0]),this,[this]{videoKey();});
     hotkeyMenuActs[1]=menu.addAction("框选网页    "+formatHotkeyDisplay(hotkeySeqs[1]),this,[this]{selectArea();});
@@ -203,7 +210,7 @@ void Panel::layoutPanel(){
     logo->setPixmap(QIcon("assets/logo.png").pixmap(QSize(40,40),devicePixelRatioF()));
     brandTitle=label(this,{72,11,56,46},"译伴",22,ink,true);
     brandSub=label(this,{124,14,68,42},"实时翻译",12.5,muted);
-    verBadge=label(this,{192,22,48,25},"2.6.6",11,purple,true,Qt::AlignCenter);
+    verBadge=label(this,{192,22,48,25},"3.0",11,purple,true,Qt::AlignCenter);
     themeBtn=button(this,{358,17,34,34},"","moon","切换深浅色主题",[this]{darkMode=!darkMode;applyTheme();save();});
     gearBtn=button(this,{394,17,34,34},"","settings","引擎与加速设置",[this]{openSettings();});
     histBtn=button(this,{430,17,34,34},"","history","本次记录",[this]{showHistory();});
@@ -315,9 +322,67 @@ void Panel::options(int i){
     dualShell[i]->setGeometry(segX,segY,segW,32);
     for(int b=0;b<2;++b){
         dual[i][b]=button(dualShell[i],{b?46:3,3,b?51:43,26},b?"仅中文":"双语","",b?"仅中文":"中英双语",
-            [this,i,b]{styles[i].dual=b==0;updateControls();});
+            [this,i,b]{
+                styles[i].dual=b==0;
+                if(i==0){auto c=currentSyncConfig();c.bilingual=styles[0].dual;applySyncConfig(c,true);}
+                else updateControls();
+            });
     }
     if(!i){
+        // Always-visible Video tab controls: source selector, speed preset, effective status, local video & sync settings.
+        sourceBox=combo(panel,{162,7,96,30},comboChevrons);
+        sourceBox->addItem("自动","auto");
+        sourceBox->addItem("仅网页","web");
+        sourceBox->addItem("仅文件","file");
+        sourceBox->addItem("仅声音","audio");
+        const auto curCfg=currentSyncConfig();
+        sourceBox->setCurrentIndex(std::max(0,sourceBox->findData(SyncConfig::sourceModeKey(curCfg.sourceMode))));
+        sourceBox->setToolTip("选择字幕与语音来源；手动锁定优先");
+        connect(sourceBox,&QComboBox::currentIndexChanged,this,[this]{
+            auto c=currentSyncConfig();
+            c.sourceMode=SyncConfig::parseSourceMode(sourceBox->currentData().toString());
+            applySyncConfig(c,true);
+        });
+
+        presetBox=combo(panel,{264,7,114,30},comboChevrons);
+        presetBox->addItem("跟读优先","follow");
+        presetBox->addItem("均衡","balanced");
+        presetBox->addItem("稳定优先","stable");
+        presetBox->addItem("自定义","custom");
+        auto syncPresetIdx=[this](SpeedPreset p){
+            int idx=p==SpeedPreset::FollowFirst?0:(p==SpeedPreset::Balanced?1:(p==SpeedPreset::StableFirst?2:3));
+            presetBox->blockSignals(true);
+            presetBox->setCurrentIndex(idx);
+            presetBox->blockSignals(false);
+        };
+        syncPresetIdx(curCfg.preset());
+        presetBox->setToolTip("一次性切换识别档、暂译更新间隔、确认次数与空闲精修");
+        connect(presetBox,&QComboBox::currentIndexChanged,this,[this]{
+            const QString key=presetBox->currentData().toString();
+            if(key=="custom") return;
+            auto c=currentSyncConfig();
+            if(key=="follow") c.applyPreset(SpeedPreset::FollowFirst);
+            else if(key=="balanced") c.applyPreset(SpeedPreset::Balanced);
+            else if(key=="stable") c.applyPreset(SpeedPreset::StableFirst);
+            applySyncConfig(c,true);
+        });
+
+        syncBtn=button(panel,{384,7,82,30},"同步设置","","打开同步与预设全部设置",[this]{openSettings();});
+        syncBtn->setStyleSheet(selectionStyle(false,darkMode));
+
+        effectiveLbl=label(panel,{2,231,326,22},"实际生效：等待开始",11,muted,false,Qt::AlignLeft|Qt::AlignVCenter);
+        themedMutedLabels.push_back(effectiveLbl);
+        openVideoBtn=button(panel,{334,230,72,24},"打开视频","","打开本地 MP4 并关联 SRT/VTT 或独立预解码",[this]{openLocalVideo();});
+        openVideoBtn->setStyleSheet(selectionStyle(false,darkMode));
+        openLiveBtn=button(panel,{412,230,72,24},"同步直播","","接入本地可控实时音画源进行同步缓冲观看",[this]{openControlledLive();});
+        openLiveBtn->setStyleSheet(selectionStyle(false,darkMode));
+        auto* moreSyncBtn=button(panel,{490,230,68,24},"会议开关","","切换本次会议模式（零缓冲零等待，不改保存偏好）",[this]{
+            auto c=currentSyncConfig();c.meetingMode=!c.meetingMode;applySyncConfig(c,false);
+        });
+        moreSyncBtn->setCheckable(true);
+        moreSyncBtn->setObjectName("meetingQuickBtn");
+        moreSyncBtn->setStyleSheet(selectionStyle(false,darkMode));
+
         device=combo(panel,{204,257,252,32},comboChevrons);
         device->addItem("系统默认播放设备",QString());
         try {
@@ -342,21 +407,22 @@ void Panel::options(int i){
         refreshDevHint();
         speed=combo(panel,{412,306,128,32},comboChevrons);
         speed->addItems({"快速响应","精细识别"});
-        const int modelSchema=prefs.value("video/modelSchema",1).toInt();
-        const bool defaultPrecise=std::thread::hardware_concurrency()>=8;
-        speed->setCurrentIndex((modelSchema<2?defaultPrecise:prefs.value("precise",defaultPrecise).toBool())?1:0);
+        speed->setCurrentIndex(curCfg.precise?1:0);
+        connect(speed,&QComboBox::currentIndexChanged,this,[this](int idx){
+            auto c=currentSyncConfig();
+            if(c.precise!=(idx==1)){c.precise=(idx==1);applySyncConfig(c,true);}
+        });
         // Group 1: Behavior toggles
-        quickFinal=button(panel,{122,355,50,32},"仅定稿","","仅看定稿（推荐）",[this]{
-            styles[0].finalOnly=!styles[0].finalOnly;
-            skipDrafts.store(styles[0].finalOnly,std::memory_order_relaxed);
-            if(floating && mode==Video) floating->syncToggles();
-            updateControls();save();
+        quickFinal=button(panel,{122,355,50,32},"仅定稿","","仅看定稿（需等句末，实时首译指标不适用）",[this]{
+            auto c=currentSyncConfig();
+            c.finalOnly=!c.finalOnly;
+            applySyncConfig(c,true);
         });
         quickFinal->setCheckable(true);
         quickTwoLine=button(panel,{175,355,40,32},"双行","","双行滚动保留上一句",[this]{
-            styles[0].twoLine=!styles[0].twoLine;
-            if(floating && mode==Video) floating->syncToggles();
-            updateControls();save();
+            auto c=currentSyncConfig();
+            c.twoLine=!c.twoLine;
+            applySyncConfig(c,true);
         });
         quickTwoLine->setCheckable(true);
         quickThrough=button(panel,{218,355,40,32},"穿透","","字幕鼠标穿透",[this]{
@@ -447,6 +513,33 @@ void Panel::updateControls(){
         opacityBtn->setStyleSheet(selectionStyle(false,darkMode));
     }
     if(throughAction) throughAction->setChecked(styles[0].clickThrough);
+    const auto cfg=currentSyncConfig();
+    if(sourceBox){
+        sourceBox->blockSignals(true);
+        sourceBox->setCurrentIndex(std::max(0,sourceBox->findData(SyncConfig::sourceModeKey(cfg.sourceMode))));
+        sourceBox->blockSignals(false);
+    }
+    if(presetBox){
+        const auto p=cfg.preset();
+        int idx=p==SpeedPreset::FollowFirst?0:(p==SpeedPreset::Balanced?1:(p==SpeedPreset::StableFirst?2:3));
+        presetBox->blockSignals(true);
+        presetBox->setCurrentIndex(idx);
+        presetBox->blockSignals(false);
+    }
+    if(speed){
+        speed->blockSignals(true);
+        speed->setCurrentIndex(cfg.precise?1:0);
+        speed->blockSignals(false);
+    }
+    if(syncBtn) syncBtn->setStyleSheet(selectionStyle(false,darkMode));
+    if(openVideoBtn) openVideoBtn->setStyleSheet(selectionStyle(false,darkMode));
+    if(openLiveBtn) openLiveBtn->setStyleSheet(selectionStyle(false,darkMode));
+    if(auto* mb=findChild<QPushButton*>("meetingQuickBtn")){
+        mb->setChecked(cfg.meetingMode);
+        mb->setText(cfg.meetingMode?"会议·0缓冲":"会议开关");
+        mb->setStyleSheet(selectionStyle(cfg.meetingMode,darkMode));
+    }
+    refreshEffectiveStatus();
     update();
 }
 void Panel::refreshDevices(){
@@ -571,7 +664,14 @@ void Panel::save(){
     prefs.setValue("window/height",height());
     prefs.setValue("window/excludeCapture",mainExcludeCapture);
     prefs.setValue("window/darkMode",darkMode);
-    prefs.setValue("engine/mode",engineMode.load()==EngineMode::AudioOnly?"audio":(engineMode.load()==EngineMode::WebOnly?"web":"auto"));
+    SyncConfig persisted=currentSyncConfig();
+    persisted.bilingual=styles[0].dual;
+    persisted.finalOnly=styles[0].finalOnly;
+    persisted.twoLine=styles[0].twoLine;
+    persisted.offsetMs=styles[0].offsetMs;
+    persisted.previousHoldMs=styles[0].previousHoldMs;
+    persisted.precise=(speed->currentIndex()==1);
+    saveSyncConfig(prefs,persisted);
     prefs.setValue("engine/accel",accelMode.load()==AccelMode::CpuOnly?"cpu":"auto");
     prefs.setValue("engine/llmForText",llmForText.load());
     prefs.setValue("engine/llmModel",preferredLlmModel);
@@ -589,7 +689,6 @@ void Panel::save(){
     }
     skipDrafts.store(styles[0].finalOnly,std::memory_order_relaxed);
     prefs.setValue("output",device->currentData().toString());
-    prefs.setValue("precise",speed->currentIndex()==1);
     prefs.setValue("interval",period->currentIndex());
     prefs.sync();
 }
