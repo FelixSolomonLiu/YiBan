@@ -259,55 +259,116 @@ void Panel::updateCharCount(){
     QString color=n>24000?"#ef4444":(n>20000?"#f59e0b":(darkMode?"#8d9bbf":"#697695"));
     charBadge->setStyleSheet(QString("background:transparent;color:%1;font-size:12px;font-weight:%2;").arg(color).arg(n>20000?700:400));
 }
+static QString uiCheckPng(bool dark) {
+    const QString path = QDir::tempPath().replace('\\','/') + (dark ? "/yiban_ui_check_v1.png" : "/yiban_ui_check_v1.png");
+    if (!QFileInfo::exists(path)) {
+        QImage img(32, 32, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QPen(Qt::white, 4.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        QPolygonF poly;
+        poly << QPointF(7.0, 17.0) << QPointF(13.0, 23.0) << QPointF(25.0, 9.5);
+        p.drawPolyline(poly);
+        p.end();
+        img.save(path, "PNG");
+    }
+    return path;
+}
+static QString uiSpinArrowPng(bool up, bool dark) {
+    const QString path = QDir::tempPath().replace('\\','/') + QString("/yiban_ui_spin_%1_%2_v1.png").arg(up ? "up" : "dn", dark ? "dk" : "lt");
+    if (!QFileInfo::exists(path)) {
+        QImage img(20, 12, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QColor col(dark ? "#c5d0f2" : "#4c5a7a");
+        p.setPen(QPen(col, 2.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        QPolygonF poly;
+        if (up) poly << QPointF(4.0, 8.5) << QPointF(10.0, 3.0) << QPointF(16.0, 8.5);
+        else poly << QPointF(4.0, 3.5) << QPointF(10.0, 9.0) << QPointF(16.0, 3.5);
+        p.drawPolyline(poly);
+        p.end();
+        img.save(path, "PNG");
+    }
+    return path;
+}
 QString Panel::dialogStyleSheet() const {
+    const QString checkRule = QString("image:url(%1);").arg(uiCheckPng(darkMode));
+    const QString upSvg = uiSpinArrowPng(true, darkMode);
+    const QString downSvg = uiSpinArrowPng(false, darkMode);
     if(darkMode){
-        return "QDialog{background:transparent;color:#e6ecff;}"
+        return QString(
+               "QDialog{background:transparent;color:#e6ecff;}"
                "QLabel{background:transparent;border:0;color:#dce4ff;}"
-               "QComboBox,QLineEdit,QKeySequenceEdit,QPlainTextEdit{background:#1b2240;color:#eef2ff;border:1px solid #303963;border-radius:8px;padding:6px 10px;font-size:13px;}"
+               "QComboBox,QLineEdit,QKeySequenceEdit,QPlainTextEdit,QSpinBox{background:#1b2240;color:#eef2ff;border:1px solid #303963;border-radius:8px;padding:5px 9px;font-size:13px;}"
+               "QSpinBox{padding-right:22px;}"
+               "QSpinBox::up-button,QSpinBox::down-button{subcontrol-origin:border;width:20px;border:0;background:transparent;border-radius:4px;}"
+               "QSpinBox::up-button:hover,QSpinBox::down-button:hover{background:#2d3761;}"
+               "QSpinBox::up-arrow{image:url(%2);width:10px;height:6px;}"
+               "QSpinBox::down-arrow{image:url(%3);width:10px;height:6px;}"
+               "QSlider{border:0;background:transparent;height:20px;}"
+               "QSlider::groove:horizontal{height:4px;border-radius:2px;background:#333f6b;border:0;}"
+               "QSlider::sub-page:horizontal{height:4px;border-radius:2px;background:#746bff;border:0;}"
+               "QSlider::handle:horizontal{width:14px;height:14px;margin:-5px 0;border-radius:7px;background:#ffffff;border:2px solid #746bff;}"
                "QComboBox{padding-right:28px;}"
-               "QComboBox:hover,QLineEdit:hover,QKeySequenceEdit:hover{border-color:#445187;}"
-               "QComboBox:focus,QLineEdit:focus,QPlainTextEdit:focus,QKeySequenceEdit:focus{border-color:#8077ff;}"
-               "QComboBox:disabled,QLineEdit:disabled{background:#151b32;color:#5f6d91;border-color:#242c4c;}"
+               "QComboBox:hover,QLineEdit:hover,QKeySequenceEdit:hover,QSpinBox:hover{border-color:#445187;}"
+               "QComboBox:focus,QLineEdit:focus,QPlainTextEdit:focus,QKeySequenceEdit:focus,QSpinBox:focus{border-color:#8077ff;}"
+               "QComboBox:disabled,QLineEdit:disabled,QSpinBox:disabled{background:#151b32;color:#5f6d91;border-color:#242c4c;}"
                "QComboBox::drop-down{border:none;width:26px;background:transparent;}"
                "QComboBox::down-arrow{width:0;height:0;}"
                "QComboBox QAbstractItemView{selection-background-color:#5f55ea;selection-color:white;background:#1c223f;color:#e6ecff;border:1px solid #343f6e;outline:0;}"
                "QCheckBox{font-size:12.5px;color:#d6def7;spacing:8px;background:transparent;}"
                "QCheckBox::indicator{width:16px;height:16px;border-radius:5px;border:1.5px solid #495787;background:#1b2240;}"
                "QCheckBox::indicator:hover{border-color:#8880ff;}"
-               "QCheckBox::indicator:checked{background:#6558f5;border-color:#7d72ff;image:url(assets/check.svg);}"
+               "QCheckBox::indicator:checked{background:#6558f5;border-color:#7d72ff;%1}"
                "QPushButton{background:#6558f5;color:white;border:0;border-radius:8px;padding:7px 14px;font-size:12.5px;font-weight:600;}"
                "QPushButton:hover{background:#7367fa;}"
                "QPushButton:disabled{background:#242b4d;color:#627094;}"
                "QPushButton#sec,QPushButton#cancel{background:#252d50;color:#d0daf5;border:1px solid #323c69;}"
                "QPushButton#sec:hover,QPushButton#cancel:hover{background:#2e3761;}"
+               "QPushButton#resetBtn{background:#252d50;color:#d0daf5;border:1px solid #323c69;border-radius:7px;padding:4px 6px;font-size:11.5px;font-weight:600;}"
+               "QPushButton#resetBtn:hover{background:#2e3761;}"
                "QPushButton#installedBtn{background:#122e2b;color:#6ee7b7;border:1px solid #205751;}"
                "QPushButton#installedBtn:hover{background:#173b37;}"
                "QProgressBar{border:1px solid #303963;border-radius:7px;background:#181f3a;color:#eef2ff;text-align:center;height:18px;font-size:11px;}"
-               "QProgressBar::chunk{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #6558f5,stop:1 #14b8a6);border-radius:6px;}";
+               "QProgressBar::chunk{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #6558f5,stop:1 #14b8a6);border-radius:6px;}").arg(checkRule,upSvg,downSvg);
     }
-    return "QDialog{background:transparent;color:#1d2a49;}"
+    return QString(
+           "QDialog{background:transparent;color:#1d2a49;}"
            "QLabel{background:transparent;border:0;color:#1d2a49;}"
-           "QComboBox,QLineEdit,QKeySequenceEdit,QPlainTextEdit{background:white;color:#1d2a49;border:1px solid #d7ddf0;border-radius:8px;padding:6px 10px;font-size:13px;}"
+           "QComboBox,QLineEdit,QKeySequenceEdit,QPlainTextEdit,QSpinBox{background:white;color:#1d2a49;border:1px solid #d7ddf0;border-radius:8px;padding:5px 9px;font-size:13px;}"
+           "QSpinBox{padding-right:22px;}"
+           "QSpinBox::up-button,QSpinBox::down-button{subcontrol-origin:border;width:20px;border:0;background:transparent;border-radius:4px;}"
+           "QSpinBox::up-button:hover,QSpinBox::down-button:hover{background:#eceffa;}"
+           "QSpinBox::up-arrow{image:url(%2);width:10px;height:6px;}"
+           "QSpinBox::down-arrow{image:url(%3);width:10px;height:6px;}"
+           "QSlider{border:0;background:transparent;height:20px;}"
+           "QSlider::groove:horizontal{height:4px;border-radius:2px;background:#d8dff2;border:0;}"
+           "QSlider::sub-page:horizontal{height:4px;border-radius:2px;background:#594df1;border:0;}"
+           "QSlider::handle:horizontal{width:14px;height:14px;margin:-5px 0;border-radius:7px;background:#ffffff;border:2px solid #594df1;}"
            "QComboBox{padding-right:28px;}"
-           "QComboBox:hover,QLineEdit:hover,QKeySequenceEdit:hover{border-color:#bec8e8;}"
-           "QComboBox:focus,QLineEdit:focus,QPlainTextEdit:focus,QKeySequenceEdit:focus{border-color:#6f64f2;}"
-           "QComboBox:disabled,QLineEdit:disabled{background:#eef1f9;color:#93a0bd;border-color:#e2e7f4;}"
+           "QComboBox:hover,QLineEdit:hover,QKeySequenceEdit:hover,QSpinBox:hover{border-color:#bec8e8;}"
+           "QComboBox:focus,QLineEdit:focus,QPlainTextEdit:focus,QKeySequenceEdit:focus,QSpinBox:focus{border-color:#6f64f2;}"
+           "QComboBox:disabled,QLineEdit:disabled,QSpinBox:disabled{background:#eef1f9;color:#93a0bd;border-color:#e2e7f4;}"
            "QComboBox::drop-down{border:none;width:26px;background:transparent;}"
            "QComboBox::down-arrow{width:0;height:0;}"
            "QComboBox QAbstractItemView{selection-background-color:#5a51e1;selection-color:white;background:white;color:#243054;border:1px solid #d5dcf2;outline:0;}"
            "QCheckBox{font-size:12.5px;color:#2a3759;spacing:8px;background:transparent;}"
            "QCheckBox::indicator{width:16px;height:16px;border-radius:5px;border:1.5px solid #c3cce6;background:white;}"
            "QCheckBox::indicator:hover{border-color:#6a5ef0;}"
-           "QCheckBox::indicator:checked{background:#594df1;border-color:#594df1;image:url(assets/check.svg);}"
+           "QCheckBox::indicator:checked{background:#594df1;border-color:#594df1;%1}"
            "QPushButton{background:#594df1;color:white;border:0;border-radius:8px;padding:7px 14px;font-size:12.5px;font-weight:600;}"
            "QPushButton:hover{background:#4c41dc;}"
            "QPushButton:disabled{background:#e7ebf7;color:#9aa7c4;}"
            "QPushButton#sec,QPushButton#cancel{background:#e9ecf8;color:#39486b;border:1px solid #dbe0f2;}"
            "QPushButton#sec:hover,QPushButton#cancel:hover{background:#dfe4f4;}"
+           "QPushButton#resetBtn{background:#e9ecf8;color:#39486b;border:1px solid #dbe0f2;border-radius:7px;padding:4px 6px;font-size:11.5px;font-weight:600;}"
+           "QPushButton#resetBtn:hover{background:#dfe4f4;}"
            "QPushButton#installedBtn{background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;}"
            "QPushButton#installedBtn:hover{background:#d1fae5;}"
            "QProgressBar{border:1px solid #d5dcf2;border-radius:7px;background:white;color:#1d2a49;text-align:center;height:18px;font-size:11px;}"
-           "QProgressBar::chunk{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #594df1,stop:1 #14b8a6);border-radius:6px;}";
+           "QProgressBar::chunk{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #594df1,stop:1 #14b8a6);border-radius:6px;}").arg(checkRule,upSvg,downSvg);
 }
 void Panel::openOpacityPopup(){
     if(!opacityBtn) return;
@@ -672,6 +733,9 @@ void Panel::applySyncConfig(const SyncConfig& next, bool persist){
     if(floating && mode==Video){
         floating->syncToggles();
         if(prev.twoLine!=snap->twoLine || prev.previousHoldMs!=snap->previousHoldMs || prev.bilingual!=snap->bilingual || prev.offsetMs!=snap->offsetMs){
+            if(prev.offsetMs!=snap->offsetMs && localPlayer){
+                subState.selectAtClock(localPlayer->positionMs(),localPlayer->isPlaying(),steadyMonoMs(),true);
+            }
             floating->applyDisplayState(subState.display());
         }
     }
@@ -711,6 +775,9 @@ void Panel::refreshEffectiveStatus(){
     if(cfg.finalOnly) tail+=" · 仅定稿(无实时首译)";
     if(cfg.meetingMode) tail+=" · 会议0缓冲";
     else if(cfg.effectiveBufferMs()>0) tail+=" · 外部源不可缓冲(实为0)";
+    const bool needAuth=launchedByExtension.load() && !extAudioAuthorized.load() && cfg.sourceMode==SourceMode::Auto;
+    if(authFallbackBtn) authFallbackBtn->setVisible(needAuth);
+    effectiveLbl->setFixedWidth(needAuth?264:328);
     effectiveLbl->setText(QString("选择:%1 → 实际:%2%3").arg(sel,eff,tail));
     effectiveLbl->setToolTip(effectiveLbl->text());
 }
@@ -1003,6 +1070,12 @@ void Panel::translateLocalCuesAround(qint64 mediaMs, double rate){
                     subState.ingest(ev,ev.readyMonoMs);
                 }
             }
+            if(localPlayer){
+                localPlayer->notifyFirstReady();
+                if(subState.selectAtClock(localPlayer->positionMs(),localPlayer->isPlaying(),steadyMonoMs(),true) && floating){
+                    floating->applyDisplayState(subState.display());
+                }
+            }
         },Qt::QueuedConnection);
     });
 }
@@ -1017,6 +1090,15 @@ void Panel::openLocalVideo(QString path){
             [this](qint64 mediaMs, bool playing, double rate, const QString& subPath, double /*prep*/, bool /*deg*/, const QString& err){
                 if(!err.isEmpty()){
                     if(floating) floating->state(err);
+                    return;
+                }
+                if(localPlayer && localPlayer->isEnded()){
+                    SubtitleEvent clr;
+                    clr.sessionId=subState.currentSessionId();clr.sourceId="local-file";
+                    clr.mediaId=localPlayer->currentVideoPath();clr.epoch=subState.currentEpoch();
+                    clr.stage=SubtitleStage::Clear;
+                    subState.ingest(clr,steadyMonoMs());
+                    if(floating) floating->applyDisplayState(subState.display());
                     return;
                 }
                 subState.setPlaybackRate(rate);
@@ -1067,8 +1149,8 @@ void Panel::openLocalVideo(QString path){
                     else if(localPlayer) translateLocalCuesAround(localPlayer->positionMs(),localPlayer->playbackRate());
                 }else if(localPlayer){
                     const auto cfg=currentSyncConfig();
-                    predecoder=std::make_unique<MediaPredecoder>([this](uint64_t /*ep*/, Clip clip){
-                        submit(jobs.current(),currentSyncConfig().precise,std::move(clip));
+                    predecoder=std::make_unique<MediaPredecoder>([this,subPath_unused=QString()](uint64_t ep, Clip clip){
+                        if(localPlayer) submitLocalPredecode(ep,localPlayer->currentVideoPath(),std::move(clip));
                     });
                     predecoder->start(localPlayer->currentVideoPath(),localPlayer->positionMs(),cfg.precise,cfg.draftIntervalMs,cfg.audioAheadSec);
                 }
@@ -1106,14 +1188,14 @@ void Panel::openLocalVideo(QString path){
             localCues=loadSubtitleFile(subPath,&err);
             translateLocalCuesAround(0,1.0);
         }else{
-            predecoder=std::make_unique<MediaPredecoder>([this](uint64_t /*ep*/, Clip clip){
-                submit(jobs.current(),currentSyncConfig().precise,std::move(clip));
+            predecoder=std::make_unique<MediaPredecoder>([this,path](uint64_t ep, Clip clip){
+                submitLocalPredecode(ep,path,std::move(clip));
             });
             predecoder->start(path,0,cfg.precise,cfg.draftIntervalMs,cfg.audioAheadSec);
         }
         localPlayer->show();
         localPlayer->raise();
-        localPlayer->play();
+        if(cfg.effectiveStartupWaitSec()==0) localPlayer->play();
         refreshEffectiveStatus();
     }
 }
@@ -1169,6 +1251,7 @@ void Panel::openControlledLive(){
     }
     const auto cfg=currentSyncConfig();
     subState.bindSource("controlled-live","ylv1",true);
+    *liveSeg=nullptr;
     if(liveWindow->startListening(18435,cfg,1.0)){
         liveWindow->show();
         liveWindow->raise();
@@ -1360,7 +1443,7 @@ void Panel::openDownloader(){
     dlg.exec();
     if(activeReply) activeReply->abort();
 }
-void Panel::openSettings(){
+void Panel::openSettings(int initialTab){
     RoundedDialog dlg(this,darkMode,"译伴 · 引擎、热键与加速设置");
     dlg.setStyleSheet(dialogStyleSheet());
     dlg.resize(620,560);
@@ -1557,7 +1640,7 @@ void Panel::openSettings(){
         sl->setRange(minV,maxV);sl->setSingleStep(step);sl->setPageStep(step);
         auto* sp=new QSpinBox;
         sp->setRange(minV,maxV);sp->setSingleStep(step);sp->setSuffix(suffix);sp->setMinimumWidth(86);
-        auto* rst=new QPushButton("重置");rst->setObjectName("sec");rst->setFixedWidth(44);
+        auto* rst=new QPushButton("重置");rst->setObjectName("resetBtn");rst->setFixedWidth(52);
         int init=SyncConfig::snapInt(*target,minV,maxV,step);
         sl->setValue(init);sp->setValue(init);
         connect(sl,&QSlider::valueChanged,&dlg,[sp,minV,maxV,step,target,onChange](int v){
@@ -1773,7 +1856,7 @@ void Panel::openSettings(){
     stack->addWidget(pgApi);
 
     lay->addWidget(stack,1);
-    setTab(0);
+    setTab(std::clamp(initialTab,0,3));
 
     auto syncOnlineFields=[&]{
         bool on=transBox->currentData().toString()=="custom";
@@ -2501,6 +2584,46 @@ void Panel::videoKey(){
     if(live && mode==Video){stop();return;}
     stop(false);switchTo(Video);save();start();
 }
+void Panel::submitLocalPredecode(uint64_t preEpoch, const QString& mediaPath, Clip clip){
+    if(clip.isBegin || clip.pcm.empty()) return;
+    const auto cfg=currentSyncConfig();
+    if(!clip.final && (skipDrafts.load(std::memory_order_relaxed) || cfg.finalOnly)) return;
+    const int tok=jobs.current();
+    const uint64_t sid=subState.currentSessionId();
+    const uint64_t ep=subState.currentEpoch();
+    const qint64 startMs=(clip.startSample>=0)?(clip.startSample*1000/16000):0;
+    const qint64 endMs=(clip.endSample>clip.startSample)?(clip.endSample*1000/16000)+1200:(startMs+2500);
+    jobs.push(tok,clip.final?Jobs::Final:Jobs::Draft,[this,tok,preEpoch,mediaPath,sid,ep,startMs,endMs,cfg,clip=std::move(clip)](Jobs::Context& ctx){
+        if(predecoder && preEpoch!=predecoder->currentEpoch()) return;
+        ctx.engine.setAccel(accelMode.load(std::memory_order_relaxed));
+        ctx.engine.prepareSpeech(cfg.precise);
+        const auto en=ctx.engine.recognize(clip.pcm,clip.final,ctx.lastFinalEn.right(80));
+        if(en.isEmpty() || jobs.current()!=tok) return;
+        QString clean=clip.final?Engine::mergeOverlap(ctx.lastFinalEn,en):en;
+        if(clip.final) ctx.lastFinalEn=en;
+        const QString zh=ctx.engine.sentence(clean,!clip.final,true);
+        deliver(tok,[this,preEpoch,mediaPath,sid,ep,startMs,endMs,clean,zh,seg=clip.segment,rev=clip.revision,done=clip.final,sRev=cfg.settingsRev]{
+            if(predecoder && preEpoch!=predecoder->currentEpoch()) return;
+            SubtitleEvent ev;
+            ev.sessionId=sid;ev.sourceId="local-file";ev.mediaId=mediaPath;
+            ev.epoch=ep;ev.unitId=seg;ev.revision=rev;
+            ev.stage=done?SubtitleStage::Final:SubtitleStage::Draft;
+            ev.sourceKind=SubtitleSourceKind::LocalPredecode;ev.clockKind=SubtitleClockKind::MediaPts;
+            ev.startMs=startMs;ev.endMs=endMs;ev.readyMonoMs=steadyMonoMs();
+            ev.sourceText=clean;ev.translatedText=zh;
+            ev.historyRevision=subState.currentHistoryRevision();ev.settingsRev=sRev;
+            const auto r=subState.ingest(ev,ev.readyMonoMs);
+            if(localPlayer){
+                localPlayer->notifyFirstReady();
+                if(subState.selectAtClock(localPlayer->positionMs(),localPlayer->isPlaying(),steadyMonoMs(),true) && floating){
+                    floating->applyDisplayState(subState.display());
+                }
+            }
+            if(done) applyHistoryOp(r,"video");
+        });
+    },clip.segment);
+}
+
 void Panel::submit(int token,bool best,Clip clip){
     const auto cfg=currentSyncConfig();
     if(cfg.sourceMode==SourceMode::WebOnly || cfg.sourceMode==SourceMode::FileOnly) return;
@@ -2536,7 +2659,7 @@ void Panel::submit(int token,bool best,Clip clip){
     auto accel=accelMode.load(std::memory_order_relaxed);
     auto ocfg=activeTranslatorConfig();
     const bool isLocalLlm=(translatorKind.load(std::memory_order_relaxed)==TranslatorKind::LocalLlm);
-    const bool usePrecise=cfg.precise || best;
+    const bool usePrecise=cfg.precise;
     const int reqConfirm=cfg.confirmations;
     const bool wantRefine=cfg.refine && clip.final && ocfg.enabled && (!isLocalLlm || localLlm.isReady());
 

@@ -150,7 +150,7 @@ public:
     IngestResult ingest(const SubtitleEvent& ev, qint64 nowMonoMs);
 
     // Timeline playback selection: queryMs = presentationMs - offsetMs, matching [startMs, endMs).
-    bool selectAtClock(qint64 presentationMs, bool playing, qint64 nowMonoMs);
+    bool selectAtClock(qint64 presentationMs, bool playing, qint64 nowMonoMs, bool forceRefresh = false);
     // Expires secondary line if previousHoldMs elapsed while not paused.
     bool expirePrevious(qint64 nowMonoMs);
 
@@ -161,6 +161,7 @@ public:
     const QString& currentSourceId() const { return activeSourceId; }
     const QString& currentMediaId() const { return activeMediaId; }
     int effectiveOffsetMs() const { return offsetMs; }
+    qint64 lastPresentation() const { return lastPresentationMs; }
     double currentRate() const { return playbackRate; }
     void clearTimelineCache();
     size_t timelineCacheSize() const { return timelineCues.size(); }

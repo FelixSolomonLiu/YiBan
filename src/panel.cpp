@@ -221,6 +221,8 @@ void Panel::layoutPanel(){
     closeBtnTop=button(this,{554,17,34,34},"","close","退出",[this]{close();});
     bodyScroll=new QScrollArea(this);
     bodyScroll->setFrameShape(QFrame::NoFrame);
+    bodyScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    bodyScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     bodyScroll->setStyleSheet("QScrollArea{background:transparent;border:0;}");
     body=new QWidget;
     bodyScroll->setWidget(body);
@@ -367,11 +369,18 @@ void Panel::options(int i){
             applySyncConfig(c,true);
         });
 
-        syncBtn=button(panel,{384,7,82,30},"同步设置","","打开同步与预设全部设置",[this]{openSettings();});
+        syncBtn=button(panel,{384,7,82,30},"同步设置","","打开同步与预设全部设置",[this]{openSettings(1);});
         syncBtn->setStyleSheet(selectionStyle(false,darkMode));
 
-        effectiveLbl=label(panel,{2,231,326,22},"实际生效：等待开始",11,muted,false,Qt::AlignLeft|Qt::AlignVCenter);
+        effectiveLbl=label(panel,{2,231,264,22},"实际生效：等待开始",11,muted,false,Qt::AlignLeft|Qt::AlignVCenter);
         themedMutedLabels.push_back(effectiveLbl);
+        authFallbackBtn=button(panel,{266,230,66,24},"允许接管","","允许自动切换为系统声音实时识别",[this]{
+            extAudioAuthorized.store(true);
+            if(live && mode==Video && !paused && !audioCaptureRunning.load()) listen();
+            refreshEffectiveStatus();
+        });
+        authFallbackBtn->setStyleSheet(selectionStyle(true,darkMode));
+        authFallbackBtn->setVisible(false);
         openVideoBtn=button(panel,{334,230,72,24},"打开视频","","打开本地 MP4 并关联 SRT/VTT 或独立预解码",[this]{openLocalVideo();});
         openVideoBtn->setStyleSheet(selectionStyle(false,darkMode));
         openLiveBtn=button(panel,{412,230,72,24},"同步直播","","接入本地可控实时音画源进行同步缓冲观看",[this]{openControlledLive();});
@@ -592,12 +601,15 @@ void Panel::resizeEvent(QResizeEvent*){
     }
     if(verBadge) verBadge->setVisible(width()>=490);
     if(brandSub) brandSub->setVisible(width()>=435);
+    const bool compactNoCard=(mode!=Text && height()<644);
     bodyScroll->setGeometry(25,125,width()-50,std::max(30,403+delta));
-    body->resize(bodyW,403+bodyDelta);
+    body->resize(bodyW,mode==Text?std::max(260,403+bodyDelta):(compactNoCard?228:std::max(403,403+bodyDelta)));
     const bool wideText=(width()>=880);
     for(int i=0;i<3;++i){
         int tabStep=(width()-53)/3;
         tabs[i]->setGeometry(29+tabStep*i,77,tabStep-5,43);
+        const int pageDelta=(i==2)?bodyDelta:std::max(0,bodyDelta);
+        const bool collapseGap=(i!=2 && height()<644);
         auto children=pages[i]->findChildren<QWidget*>(QString(),Qt::FindDirectChildrenOnly);
         for(auto child:children){
             if(!child->property("baseRect").isValid())child->setProperty("baseRect",child->geometry());
@@ -626,13 +638,27 @@ void Panel::resizeEvent(QResizeEvent*){
                     }
                 }
             }else if(base.y()>=255){
-                base.translate(0,bodyDelta);
+                base.translate(0,collapseGap?-178:pageDelta);
                 if(base.x()>=120)base.translate(wExtra,0);
             }else if(base.y()<=40 && base.x()>=450){
                 base.translate(wExtra,0);
+            }else if(base.y()<=40 && base.x()>=160){
+                if(wExtra<0 && child==syncBtn) base.translate(wExtra,0);
+                else if(wExtra<0 && child==presetBox){ base.setWidth(std::max(84,base.width()+wExtra/2)); }
+                else if(wExtra<0 && child==sourceBox){ base.setWidth(std::max(76,base.width()+wExtra/2)); }
             }else if(base.y()>45){
-                child->setVisible(delta>=0 && mode==i);
-                if(wExtra>0) base.translate(wExtra/2,0);
+                if(collapseGap && base.y()<225){ child->setVisible(false); continue; }
+                if(collapseGap) base.translate(0,-178);
+                if(base.y()>=47 && base.x()>=260 && wExtra>0) base.translate(wExtra,0);
+                else if(!collapseGap && base.y()<225 && wExtra>0) base.translate(wExtra/2,0);
+            }
+            if(child==previewWave) child->setVisible(mode==0 && previewAudioOn);
+            else if(child==previewBtn) child->setVisible(mode==0 && !previewAudioOn);
+            else if(child==authFallbackBtn){
+                const bool needAuth=launchedByExtension.load() && !extAudioAuthorized.load() && currentSyncConfig().sourceMode==SourceMode::Auto;
+                child->setVisible(mode==0 && needAuth);
+            }else{
+                child->setVisible(mode==i);
             }
             child->setGeometry(base);
         }

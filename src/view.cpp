@@ -656,7 +656,7 @@ public:
         QWidget(owner,Qt::Popup|Qt::FramelessWindowHint|Qt::NoDropShadowWindowHint),onClosed(std::move(closed)){
         setObjectName("islandMore");
         setAttribute(Qt::WA_TranslucentBackground);
-        setFixedSize(262,302);
+        setFixedSize(272,396);
     }
 protected:
     void paintEvent(QPaintEvent*) override {
@@ -825,22 +825,23 @@ Float::Float(bool reader,Style& settings,Controls callbacks):
             auto* sl=new QHBoxLayout(shell);
             sl->setContentsMargins(3,2,3,2);
             sl->setSpacing(2);
-            const QString stepCss="QPushButton{background:rgba(255,255,255,20);color:#eef2ff;border:0;border-radius:11px;font-size:12px;font-weight:600;}QPushButton:hover{background:rgba(255,255,255,38);}";
+            const QString stepCss="QPushButton{background:rgba(255,255,255,20);color:#eef2ff;border:0;border-radius:11px;font-size:13px;font-weight:700;padding:0;min-height:22px;}QPushButton:hover{background:rgba(255,255,255,38);}";
             auto applyOffsetDelta=[this](int delta){
                 style.offsetMs=std::clamp(style.offsetMs+delta,-2000,2000);
                 if(offsetVal) offsetVal->setText(QString("%1%2 ms").arg(style.offsetMs>0?"+":"").arg(style.offsetMs));
                 if(controls.offsetChanged) controls.offsetChanged(style.offsetMs);
                 controls.save();
             };
+            shell->setFixedHeight(28);
             offsetMinusBtn=new QPushButton("−");
-            offsetMinusBtn->setFixedSize(22,22);offsetMinusBtn->setCursor(Qt::PointingHandCursor);offsetMinusBtn->setFocusPolicy(Qt::NoFocus);
+            offsetMinusBtn->setFixedSize(24,22);offsetMinusBtn->setCursor(Qt::PointingHandCursor);offsetMinusBtn->setFocusPolicy(Qt::NoFocus);
             offsetMinusBtn->setToolTip("字幕提前 50 ms");offsetMinusBtn->setStyleSheet(stepCss);
             connect(offsetMinusBtn,&QPushButton::clicked,this,[applyOffsetDelta]{applyOffsetDelta(-50);});
             offsetVal=new QLabel(QString("%1%2 ms").arg(style.offsetMs>0?"+":"").arg(style.offsetMs));
-            offsetVal->setFixedWidth(56);offsetVal->setAlignment(Qt::AlignCenter);
+            offsetVal->setFixedWidth(58);offsetVal->setAlignment(Qt::AlignCenter);
             offsetVal->setStyleSheet("background:transparent;color:#ffffff;font-size:11px;font-weight:600;");
             offsetPlusBtn=new QPushButton("+");
-            offsetPlusBtn->setFixedSize(22,22);offsetPlusBtn->setCursor(Qt::PointingHandCursor);offsetPlusBtn->setFocusPolicy(Qt::NoFocus);
+            offsetPlusBtn->setFixedSize(24,22);offsetPlusBtn->setCursor(Qt::PointingHandCursor);offsetPlusBtn->setFocusPolicy(Qt::NoFocus);
             offsetPlusBtn->setToolTip("字幕延后 50 ms");offsetPlusBtn->setStyleSheet(stepCss);
             connect(offsetPlusBtn,&QPushButton::clicked,this,[applyOffsetDelta]{applyOffsetDelta(50);});
             sl->addWidget(offsetMinusBtn);sl->addWidget(offsetVal);sl->addWidget(offsetPlusBtn);
@@ -859,11 +860,12 @@ Float::Float(bool reader,Style& settings,Controls callbacks):
             auto* lb=new QLabel("字号");
             lb->setStyleSheet("background:transparent;color:#dfe6ff;font-size:12.5px;");
             auto* shell=new QWidget;
+            shell->setFixedHeight(28);
             shell->setStyleSheet("background:rgba(255,255,255,16);border-radius:13px;");
             auto* sl=new QHBoxLayout(shell);
             sl->setContentsMargins(3,2,3,2);
             sl->setSpacing(2);
-            const QString stepCss="QPushButton{background:rgba(255,255,255,20);color:#eef2ff;border:0;border-radius:11px;font-size:13px;font-weight:600;}QPushButton:hover{background:rgba(255,255,255,38);}";
+            const QString stepCss="QPushButton{background:rgba(255,255,255,20);color:#eef2ff;border:0;border-radius:11px;font-size:13px;font-weight:700;padding:0;min-height:22px;}QPushButton:hover{background:rgba(255,255,255,38);}";
             auto* minusBtn=new QPushButton("−");
             minusBtn->setFixedSize(24,22);minusBtn->setCursor(Qt::PointingHandCursor);minusBtn->setFocusPolicy(Qt::NoFocus);
             minusBtn->setToolTip("缩小字号");minusBtn->setStyleSheet(stepCss);
@@ -1635,9 +1637,9 @@ void Float::paintEvent(QPaintEvent*){
         p.drawLine(card.left()+18,prevBack.top(),card.right()-18,prevBack.top());
         top+=12;
     }
-    font.setPixelSize(style.px);font.setBold(true);
+    font.setPixelSize(waitingPrimary?std::max(15,int(style.px*0.78)):style.px);font.setBold(!waitingPrimary);
     const int currAlpha=int(85+rollT*170);
-    QColor zhCol=provisional?QColor(218,232,255,currAlpha):QColor(247,248,255,currAlpha);
+    QColor zhCol=waitingPrimary?QColor(186,198,228,currAlpha):(provisional?QColor(218,232,255,currAlpha):QColor(247,248,255,currAlpha));
     p.setPen(zhCol);p.setFont(font);
     auto drawLines=[&](const QStringList& lines){
         int row=p.fontMetrics().height();

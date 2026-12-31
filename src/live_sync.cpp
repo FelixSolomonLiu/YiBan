@@ -7,8 +7,82 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <windows.h>
+#include <audioclient.h>
+#include <mmdeviceapi.h>
+#include <ksmedia.h>
+#include <wrl/client.h>
 
 namespace yiban {
+using Microsoft::WRL::ComPtr;
+
+// Lightweight shared-mode WASAPI render sink for synchronized buffered audio output.
+// Outputs 16 kHz mono float chunks resampled linearly to the system mix format.
+struct ControlledLiveWindow::AudioOutImpl {
+    HRESULT comHr = E_FAIL;
+    ComPtr<IAudioClient> client;
+    ComPtr<IAudioRenderClient> render;
+    UINT32 bufferFrames = 0;
+    UINT32 mixRate = 48000;
+    UINT32 mixCh = 2;
+    bool mixFloat = true;
+    bool active = false;
+
+    bool init() {
+        if (active) return true;
+        comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        ComPtr<IMMDeviceEnumerator> en;
+        if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en)))) return false;
+        ComPtr<IMMDevice> dev;
+        if (FAILED(en->GetDefaultAudioEndpoint(eRender, eConsole, &dev))) return false;
+        if (FAILED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(client.GetAddressOf())))) return false;
+        WAVEFORMATEX* wf = nullptr;
+        if (FAILED(client->GetMixFormat(&wf)) || !wf) return false;
+        mixRate = wf->nSamplesPerSec ? wf->nSamplesPerSec : 48000;
+        mixCh = wf->nChannels ? wf->nChannels : 2;
+        mixFloat = (wf->wFormatTag == WAVE_FORMAT_IEEE_FLOAT);
+        if (wf->wFormatTag == WAVE_FORMAT_EXTENSIBLE && wf->cbSize >= 22) {
+            auto* ext = reinterpret_cast<WAVEFORMATEXTENSIBLE*>(wf);
+            mixFloat = (ext->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+        }
+        const HRESULT ihr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 2000000, 0, wf, nullptr);
+        CoTaskMemFree(wf);
+        if (FAILED(ihr) || !mixFloat) { client.Reset(); return false; }
+        if (FAILED(client->GetBufferSize(&bufferFrames))) return false;
+        if (FAILED(client->GetService(IID_PPV_ARGS(&render)))) return false;
+        if (FAILED(client->Start())) return false;
+        active = true;
+        return true;
+    }
+
+    void writeMono16k(const std::vector<float>& pcm) {
+        if (!active || !client || !render || pcm.empty()) return;
+        UINT32 padding = 0;
+        if (FAILED(client->GetCurrentPadding(&padding)) || padding >= bufferFrames) return;
+        const UINT32 avail = bufferFrames - padding;
+        const UINT32 outFrames = std::min<UINT32>(avail, UINT32(std::ceil(double(pcm.size()) * mixRate / 16000.0)));
+        if (outFrames == 0) return;
+        BYTE* dst = nullptr;
+        if (FAILED(render->GetBuffer(outFrames, &dst)) || !dst) return;
+        float* fdst = reinterpret_cast<float*>(dst);
+        const double step = 16000.0 / double(mixRate);
+        for (UINT32 i = 0; i < outFrames; ++i) {
+            const size_t si = std::min(pcm.size() - 1, size_t(i * step));
+            const float v = std::clamp(pcm[si], -1.0f, 1.0f);
+            for (UINT32 c = 0; c < mixCh; ++c) fdst[i * mixCh + c] = v;
+        }
+        (void)render->ReleaseBuffer(outFrames, 0);
+    }
+
+    void shutdown() {
+        if (client && active) { (void)client->Stop(); }
+        render.Reset();
+        client.Reset();
+        active = false;
+        if (SUCCEEDED(comHr)) { CoUninitialize(); comHr = E_FAIL; }
+    }
+    ~AudioOutImpl() { shutdown(); }
+};
 
 // --- AdaptiveBufferEstimator ---
 
@@ -205,6 +279,8 @@ bool ControlledLiveWindow::startListening(quint16 port, const SyncConfig& cfg, d
         infoLbl->setText("无法监听本地端口 " + QString::number(port));
         return false;
     }
+    audioOut = std::make_unique<AudioOutImpl>();
+    (void)audioOut->init();
     tickTimer.start();
     infoLbl->setText(QString("监听 127.0.0.1:%1 · %2").arg(server.serverPort()).arg(disabledReason));
     return true;
@@ -219,7 +295,14 @@ void ControlledLiveWindow::applyConfig(const SyncConfig& cfg, double rate) {
 
 void ControlledLiveWindow::stop() {
     tickTimer.stop();
-    if (client) { client->disconnectFromHost(); client->deleteLater(); client = nullptr; }
+    if (audioOut) { audioOut->shutdown(); audioOut.reset(); }
+    if (client) {
+        QTcpSocket* c = client;
+        client = nullptr;
+        disconnect(c, nullptr, this, nullptr);
+        c->abort();
+        c->deleteLater();
+    }
     if (server.isListening()) server.close();
     rxBuf.clear();
 }
@@ -246,7 +329,13 @@ LiveSyncMetrics ControlledLiveWindow::currentMetrics() const {
 void ControlledLiveWindow::onNewClient() {
     while (server.hasPendingConnections()) {
         auto* s = server.nextPendingConnection();
-        if (client) { client->abort(); client->deleteLater(); }
+        if (client) {
+            QTcpSocket* old = client;
+            client = nullptr;
+            disconnect(old, nullptr, this, nullptr);
+            old->abort();
+            old->deleteLater();
+        }
         client = s;
         rxBuf.clear();
         connect(s, &QTcpSocket::readyRead, this, &ControlledLiveWindow::onClientData);
@@ -303,7 +392,11 @@ void ControlledLiveWindow::onTick() {
         }
     }
     auto readyAudio = buffer.popReadyAudio(now);
-    (void)readyAudio; // Audio presentation timestamp tracked in buffer metrics; host mixes/outputs if audio device attached.
+    if (audioOut && audioOut->active) {
+        for (const auto& chunk : readyAudio) {
+            audioOut->writeMono16k(chunk.pcm);
+        }
+    }
     ControlledLiveBuffer::VideoFrame vf;
     if (buffer.popReadyVideo(now, vf) && !vf.img.isNull()) {
         videoLbl->setPixmap(QPixmap::fromImage(vf.img).scaled(videoLbl->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));

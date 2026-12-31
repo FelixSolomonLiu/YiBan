@@ -382,10 +382,10 @@ IngestResult SubtitleStateMachine::ingest(const SubtitleEvent& ev, qint64 nowMon
     return res;
 }
 
-bool SubtitleStateMachine::selectAtClock(qint64 presentationMs, bool playing, qint64 nowMonoMs) {
+bool SubtitleStateMachine::selectAtClock(qint64 presentationMs, bool playing, qint64 nowMonoMs, bool forceRefresh) {
     lastPresentationMs = presentationMs;
-    if (!playing && state.hasPrimary && timelineMode) {
-        return false; // Pause freezes current timeline caption.
+    if (!playing && !forceRefresh && state.hasPrimary && timelineMode) {
+        return false; // Pause freezes current timeline caption unless user changed offsetMs.
     }
     const qint64 queryMs = presentationMs - offsetMs;
     const CachedCue* winner = nullptr;

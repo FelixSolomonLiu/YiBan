@@ -127,6 +127,8 @@ private:
     QLabel* infoLbl = nullptr;
     QTimer tickTimer;
     int lastSubErrMs = 0;
+    struct AudioOutImpl;
+    std::unique_ptr<AudioOutImpl> audioOut;
     void onNewClient();
     void onClientData();
     void onTick();

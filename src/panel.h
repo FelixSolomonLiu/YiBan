@@ -90,7 +90,7 @@ class Panel:public QWidget{
     void toggleAudioPreview();
     void stopAudioPreview();
     void openGlossary(QString prefillEn={});
-    void openSettings();
+    void openSettings(int initialTab = 0);
     void openDownloader();
     void openOpacityPopup();
     void applyTheme();
@@ -128,7 +128,7 @@ class Panel:public QWidget{
     QList<std::pair<QLabel*,QString>> themedIcons;
     QList<QLabel*> comboChevrons;
     QPushButton *clearTxtBtn=nullptr,*pasteTxtBtn=nullptr,*copyTxtBtn=nullptr;
-    QPushButton *openVideoBtn=nullptr,*openLiveBtn=nullptr,*syncBtn=nullptr;
+    QPushButton *openVideoBtn=nullptr,*openLiveBtn=nullptr,*syncBtn=nullptr,*authFallbackBtn=nullptr;
     QComboBox *sourceBox=nullptr,*presetBox=nullptr;
     QWidget* pages[3]{};
     QScrollArea* bodyScroll=nullptr;
@@ -192,6 +192,7 @@ class Panel:public QWidget{
     void videoKey();
     void listen();
     void submit(int token,bool best,Clip clip);
+    void submitLocalPredecode(uint64_t preEpoch, const QString& mediaPath, Clip clip);
     void handleWebCue(const WebCue& cue);
     void handleWebState(const WebPlayerState& st);
     void handleWebClear(const QString& sourceId, uint64_t epoch);

@@ -368,13 +368,21 @@ LocalMediaWindow::LocalMediaWindow(Callbacks cb, QWidget* parent)
 
     pollTimer.setInterval(50);
     connect(&pollTimer, &QTimer::timeout, this, &LocalMediaWindow::pollClock);
+    startupTimer.setSingleShot(true);
+    connect(&startupTimer, &QTimer::timeout, this, [this] {
+        if (waitingStartup) {
+            waitingStartup = false;
+            play();
+        }
+    });
 }
 
 LocalMediaWindow::~LocalMediaWindow() {
     pollTimer.stop();
+    startupTimer.stop();
 }
 
-bool LocalMediaWindow::openFile(const QString& path, const QString& explicitSubPath, int /*startupWaitSec*/) {
+bool LocalMediaWindow::openFile(const QString& path, const QString& explicitSubPath, int startupWaitSec) {
     if (!QFileInfo::exists(path)) {
         statusLbl->setText("找不到视频文件");
         return false;
@@ -425,8 +433,23 @@ bool LocalMediaWindow::openFile(const QString& path, const QString& explicitSubP
     }
     updateVideoRect();
     pollTimer.start();
-    statusLbl->setText(subtitlePath.isEmpty() ? "已加载（音频预解码）" : "已关联 " + QFileInfo(subtitlePath).fileName());
+    waitingStartup = (startupWaitSec > 0);
+    if (waitingStartup) {
+        startupTimer.start(std::clamp(startupWaitSec, 0, 10) * 1000);
+        statusLbl->setText(QString("准备首批字幕/音频（最多等待 %1 s）…").arg(startupWaitSec));
+    } else {
+        startupTimer.stop();
+        statusLbl->setText(subtitlePath.isEmpty() ? "已加载（音频预解码）" : "已关联 " + QFileInfo(subtitlePath).fileName());
+    }
     return true;
+}
+
+void LocalMediaWindow::notifyFirstReady() {
+    if (waitingStartup) {
+        waitingStartup = false;
+        startupTimer.stop();
+        play();
+    }
 }
 
 void LocalMediaWindow::play() {
@@ -501,7 +524,7 @@ void LocalMediaWindow::pollClock() {
     const qint64 dur = durationMs();
     if (!userDragging && dur > 0) {
         seekSlider->blockSignals(true);
-        seekSlider->setValue(int(std::clamp<qint64>(0, 1000, pos * 1000 / dur)));
+        seekSlider->setValue(int(std::clamp<qint64>(pos * 1000 / dur, 0, 1000)));
         seekSlider->blockSignals(false);
     }
     timeLbl->setText(fmtTime(pos) + " / " + fmtTime(dur));

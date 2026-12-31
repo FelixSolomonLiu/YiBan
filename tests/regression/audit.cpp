@@ -529,8 +529,15 @@ static void errorCases(){
     QString warning;
     QTimer watcher;
     QObject::connect(&watcher,&QTimer::timeout,[&]{
-        for(auto w:qApp->topLevelWidgets())if(auto m=qobject_cast<QMessageBox*>(w);m&&m->isVisible()){
-            warning=m->text();m->accept();
+        for(auto w:qApp->topLevelWidgets()){
+            if(!w->isVisible()) continue;
+            if(auto m=qobject_cast<QMessageBox*>(w)){
+                warning=m->text();m->accept();continue;
+            }
+            if(auto d=qobject_cast<QDialog*>(w);d && d->findChild<QWidget*>("noticeCard")){
+                for(auto* l:d->findChildren<QLabel*>()) if(!l->text().isEmpty() && l->text()!="●" && l->text()!=d->windowTitle()) { warning=l->text(); break; }
+                d->accept();
+            }
         }
     });
     watcher.start(70);
@@ -693,7 +700,7 @@ static void extendedCases(){
         }
     }
     check("ISLAND-POPOVER-OPEN",extPop && extPop->isVisible(),"more popover opens cleanly above island bar");
-    check("ISLAND-MORE-ALL4",modeToggleCount==4,QString("checkable toggles in popover=%1").arg(modeToggleCount));
+    check("ISLAND-MORE-ALL4",modeToggleCount==5,QString("checkable toggles in popover=%1").arg(modeToggleCount));
     require(twoLineToggle,"twoLineToggle missing");
     twoLineToggle->click();spin(60);
     check("TWOLINE-TOGGLE",!pacingStyle.twoLine && paced.height()<twoLineH,QString("twoLineH=%1 singleH=%2").arg(twoLineH).arg(paced.height()));

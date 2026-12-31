@@ -71,6 +71,7 @@ public:
     ~LocalMediaWindow() override;
 
     bool openFile(const QString& videoPath, const QString& explicitSubPath = {}, int startupWaitSec = 0);
+    void notifyFirstReady();
     void play();
     void pause();
     void seekMs(qint64 targetMs);
@@ -100,7 +101,8 @@ private:
     QComboBox* trackBox = nullptr;
     QLabel* timeLbl = nullptr;
     QLabel* statusLbl = nullptr;
-    QTimer pollTimer;
+    QTimer pollTimer, startupTimer;
+    bool waitingStartup = false;
     bool userDragging = false;
     double preparedSec = 0.0;
     bool degraded = false;
