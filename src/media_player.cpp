@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "media_player.h"
 #include <QCloseEvent>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -27,11 +28,19 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-struct MfScope {
+// Initialize Media Foundation once per process instead of churning MFStartup/MFShutdown per file
+// (repeated MFShutdown cycles leak Media Foundation resolver / work-queue handles on Windows).
+void ensureMfStarted() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        (void)MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
+    });
+}
+
+struct ComScope {
     HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    HRESULT mfHr = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
-    ~MfScope() {
-        if (SUCCEEDED(mfHr)) MFShutdown();
+    ComScope() { ensureMfStarted(); }
+    ~ComScope() {
         if (SUCCEEDED(comHr)) CoUninitialize();
     }
 };
@@ -82,11 +91,34 @@ MediaPredecoder::MediaPredecoder(SegmentCallback onClip)
 
 MediaPredecoder::~MediaPredecoder() { stop(); }
 
+// Reject obviously truncated/invalid container files before hitting Windows mfreadwrite.dll,
+// which leaks 2 OS handles per failed MP4 source-reader creation.
+bool hasPlausibleMediaHeader(const QString& path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    const QByteArray hdr = f.read(16);
+    if (hdr.size() < 16) return false;
+    const QString ext = QFileInfo(path).suffix().toLower();
+    if (ext == "mp4" || ext == "m4a" || ext == "mov" || ext == "m4v") {
+        const QByteArray box = hdr.mid(4, 4);
+        if (box != "ftyp" && box != "moov" && box != "mdat" && box != "wide" && box != "free" && box != "skip") {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool MediaPredecoder::start(const QString& filePath, qint64 startMs, bool precise, int draftIntervalMs, int audioAheadSec) {
     stop();
     if (!QFileInfo::exists(filePath)) {
         std::lock_guard<std::mutex> lk(mu);
         stat.error = "找不到视频文件";
+        return false;
+    }
+    if (!hasPlausibleMediaHeader(filePath)) {
+        std::lock_guard<std::mutex> lk(mu);
+        stat = PredecodeStatus{};
+        stat.error = "媒体文件头无效或已损坏";
         return false;
     }
     mediaPath = filePath;
@@ -128,15 +160,16 @@ PredecodeStatus MediaPredecoder::status() const {
 }
 
 void MediaPredecoder::run(std::stop_token st) {
-    MfScope mf;
-    if (FAILED(mf.comHr) || FAILED(mf.mfHr)) {
+    ComScope com;
+    if (FAILED(com.comHr) && com.comHr != RPC_E_CHANGED_MODE) {
         std::lock_guard<std::mutex> lk(mu);
-        stat.error = "Media Foundation 初始化失败";
+        stat.error = "COM 初始化失败";
         return;
     }
     ComPtr<IMFSourceReader> reader;
     HRESULT hr = MFCreateSourceReaderFromURL(mediaPath.toStdWString().c_str(), nullptr, &reader);
     if (FAILED(hr) || !reader) {
+        reader.Reset();
         std::lock_guard<std::mutex> lk(mu);
         stat.error = QString("无法打开媒体文件 (0x%1)").arg(unsigned(hr), 0, 16);
         return;
@@ -282,10 +315,10 @@ void MediaPredecoder::run(std::stop_token st) {
 // --- LocalMediaWindow ---
 
 struct LocalMediaWindow::EngineImpl {
-    MfScope mf;
+    ComScope mf;
     ComPtr<IMFMediaEngine> engine;
     EngineNotify* notify = nullptr;
-    ~EngineImpl() {
+    void releaseEngine() {
         if (engine) {
             engine->Shutdown();
             engine.Reset();
@@ -295,6 +328,7 @@ struct LocalMediaWindow::EngineImpl {
             notify = nullptr;
         }
     }
+    ~EngineImpl() { releaseEngine(); }
 };
 
 LocalMediaWindow::LocalMediaWindow(Callbacks cb, QWidget* parent)
@@ -403,8 +437,7 @@ bool LocalMediaWindow::openFile(const QString& path, const QString& explicitSubP
     trackBox->setCurrentIndex(std::max(0, trackBox->findData(subtitlePath)));
     trackBox->blockSignals(false);
 
-    if (impl->engine) { impl->engine->Shutdown(); impl->engine.Reset(); }
-    if (impl->notify) { impl->notify->Release(); impl->notify = nullptr; }
+    impl->releaseEngine();
 
     ComPtr<IMFMediaEngineClassFactory> factory;
     HRESULT hr = CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
@@ -547,7 +580,9 @@ void LocalMediaWindow::resizeEvent(QResizeEvent* e) {
 
 void LocalMediaWindow::closeEvent(QCloseEvent* e) {
     pollTimer.stop();
+    startupTimer.stop();
     pause();
+    impl->releaseEngine();
     if (callbacks.onClosed) callbacks.onClosed();
     e->accept();
 }
