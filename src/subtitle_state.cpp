@@ -129,9 +129,11 @@ void SubtitleStateMachine::applyConfig(const SyncConfig& cfg) {
     }
     if (finalTurnedOn && state.hasPrimary && state.primaryProvisional) {
         state.hasPrimary = false;
-        state.primaryWaiting = true;
+        state.primaryWaiting = false;
+        state.primaryProvisional = false;
         state.primaryZh.clear();
         state.primaryEn.clear();
+        state.statusText = "仅显示定稿";
     }
 }
 
@@ -215,6 +217,10 @@ IngestResult SubtitleStateMachine::ingest(const SubtitleEvent& ev, qint64 nowMon
             state.primaryZh.clear();
             res.accepted = true;
             res.displayChanged = true;
+        } else if (finalOnly && ev.unitId > 0) {
+            state.statusText = "正在听取声音";
+            res.accepted = true;
+            res.displayChanged = true;
         }
         return res;
     }
@@ -254,6 +260,15 @@ IngestResult SubtitleStateMachine::ingest(const SubtitleEvent& ev, qint64 nowMon
     // Reject unrequested drafts in finalOnly mode (still track nothing so final succeeds cleanly).
     if (ev.stage == SubtitleStage::Draft && finalOnly) {
         res.rejectReason = "final_only_mode";
+        return res;
+    }
+    // In finalOnly mode, keep the last finalized sentence cleanly visible on row 1 instead of
+    // wiping the screen with a multi-second "等待句末定稿…" placeholder on every breath/onset.
+    if (ev.stage == SubtitleStage::Begin && finalOnly) {
+        state.statusText = "等待句末定稿…";
+        state.badgeText = "● 仅定稿";
+        res.accepted = true;
+        res.displayChanged = true;
         return res;
     }
 

@@ -1436,7 +1436,7 @@ void Float::applyDisplayState(const DisplayState& ds){
         rollT=1.f;if(rollAnim) rollAnim->stop();
     }
     if(!syncedWeb){
-        clearAfter.start(ds.primaryProvisional?5500:7600);
+        clearAfter.start(ds.primaryWaiting?4800:(ds.primaryProvisional?5500:7600));
     }else{
         clearAfter.stop();
     }

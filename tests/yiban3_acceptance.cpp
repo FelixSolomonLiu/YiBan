@@ -148,6 +148,33 @@ static void testA01AndA14() {
     sm.markHistoryCleared();
     auto rClr = sm.ingest(makeEv(21, 2, SubtitleStage::Refined, "Y", "精修Y", ep3, hr0), 400);
     chk("A14-CLEARED-NO-RESURRECT", rClr.accepted && rClr.historyOp == HistoryOp::None, "late refined cannot resurrect cleared history");
+
+    // Cancel clears a stuck waitingPrimary placeholder immediately (dropped VAD noise / empty Whisper).
+    sm.bindSource("audio", "wasapi", true);
+    const uint64_t ep4 = sm.currentEpoch();
+    sm.ingest(makeEv(30, 1, SubtitleStage::Begin, "", "", ep4), 100);
+    const bool wasWaiting = sm.display().primaryWaiting;
+    sm.ingest(makeEv(30, 2, SubtitleStage::Clear, "", "", ep4), 250);
+    chk("A01-CANCEL-CLEARS-WAITING", wasWaiting && !sm.display().primaryWaiting && !sm.display().hasPrimary,
+        "Clear after Begin removes waiting placeholder immediately");
+
+    // finalOnly mode: Begin keeps last finalized sentence visible instead of wiping to waiting placeholder.
+    SyncConfig foCfg = cfg;
+    foCfg.finalOnly = true;
+    sm.applyConfig(foCfg);
+    sm.bindSource("audio", "wasapi", true);
+    const uint64_t ep5 = sm.currentEpoch();
+    sm.ingest(makeEv(40, 1, SubtitleStage::Final, "First done.", "第一句定稿。", ep5), 100);
+    auto rFoBeg = sm.ingest(makeEv(41, 1, SubtitleStage::Begin, "", "", ep5), 500);
+    const bool keptOnBegin = rFoBeg.accepted && sm.display().hasPrimary &&
+                             !sm.display().primaryWaiting && sm.display().primaryUnitId == 40 &&
+                             sm.display().primaryZh == "第一句定稿。";
+    auto rFoFin = sm.ingest(makeEv(41, 2, SubtitleStage::Final, "Second done.", "第二句定稿。", ep5), 2500);
+    const bool rolledOnFinal = rFoFin.accepted && sm.display().primaryUnitId == 41 &&
+                               sm.display().primaryZh == "第二句定稿。" &&
+                               sm.display().hasPrevious && sm.display().prevUnitId == 40;
+    chk("A01-FINALONLY-NO-STUCK-WAIT", keptOnBegin && rolledOnFinal,
+        "finalOnly keeps previous final on Begin and rolls smoothly on Final");
 }
 
 // A03: RefineLane non-blocking + circuit breaker

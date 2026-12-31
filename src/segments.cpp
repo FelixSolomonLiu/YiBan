@@ -98,6 +98,16 @@ struct Segmenter::State {
         clip.revision=++revision;
         submit(std::move(clip));
     }
+    void sendCancel() {
+        Clip clip;
+        clip.final=false;
+        clip.isCancel=true;
+        clip.segment=segment;
+        clip.startSample=segmentStartSample;
+        clip.endSample=segmentStartSample;
+        clip.revision=++revision;
+        submit(std::move(clip));
+    }
     void send(size_t count,bool final) {
         Clip clip{{},final,segment,segmentStartSample,segmentStartSample+qint64(count*step),false,++revision};
         clip.pcm.reserve(count*step);
@@ -164,6 +174,7 @@ struct Segmenter::State {
                 else keepOverlap=std::min<size_t>(11,cut);
             }
             if(voiced>=8 || (pauseCut && voiced>=6)) send(cut,true);
+            else sendCancel();
             const size_t eraseCount=cut-keepOverlap;
             speech.erase(speech.begin(),speech.begin()+eraseCount);
             probs.erase(probs.begin(),probs.begin()+eraseCount);
@@ -189,6 +200,8 @@ struct Segmenter::State {
         }
         if (!speech.empty() && voiced >= 6) {
             send(speech.size(), true);
+        } else if (!speech.empty()) {
+            sendCancel();
         }
         speech.clear();
         probs.clear();

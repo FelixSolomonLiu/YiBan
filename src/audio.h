@@ -16,6 +16,7 @@ struct Clip {
     qint64 endSample = 0;
     bool isBegin = false;
     uint32_t revision = 0;
+    bool isCancel = false;
 };
 using Submit = std::function<void(Clip)>;
 struct AudioCallbacks {

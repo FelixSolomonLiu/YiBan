@@ -2585,7 +2585,7 @@ void Panel::videoKey(){
     stop(false);switchTo(Video);save();start();
 }
 void Panel::submitLocalPredecode(uint64_t preEpoch, const QString& mediaPath, Clip clip){
-    if(clip.isBegin || clip.pcm.empty()) return;
+    if(clip.isBegin || clip.isCancel || clip.pcm.empty()) return;
     const auto cfg=currentSyncConfig();
     if(!clip.final && (skipDrafts.load(std::memory_order_relaxed) || cfg.finalOnly)) return;
     const int tok=jobs.current();
@@ -2637,6 +2637,20 @@ void Panel::submit(int token,bool best,Clip clip){
     const uint64_t hRev=subState.currentHistoryRevision();
     const qint64 startMs=(clip.startSample>=0)?(clip.startSample*1000/16000):0;
 
+    // Clear waiting state immediately when a brief noise segment was dropped by VAD before Whisper.
+    if(clip.isCancel){
+        deliver(token,[this,sid,ep,seg=clip.segment,rev=clip.revision,startMs,sRev=cfg.settingsRev]{
+            SubtitleEvent ev;
+            ev.sessionId=sid;ev.sourceId="audio";ev.mediaId="wasapi";ev.epoch=ep;
+            ev.unitId=seg;ev.revision=rev;ev.stage=SubtitleStage::Clear;
+            ev.sourceKind=SubtitleSourceKind::Audio;ev.clockKind=SubtitleClockKind::MonotonicSample;
+            ev.startMs=startMs;ev.readyMonoMs=steadyMonoMs();ev.historyRevision=subState.currentHistoryRevision();ev.settingsRev=sRev;
+            auto res=subState.ingest(ev,ev.readyMonoMs);
+            if(res.displayChanged && floating && mode==Video) floating->applyDisplayState(subState.display());
+        });
+        return;
+    }
+
     // Immediate onset notification rolls previous sentence to row 2 before Whisper completes.
     if(clip.isBegin){
         perfLog.record({steadyMonoMs(),sid,ep,clip.segment,clip.revision,"begin","vad_onset",jobs.stats().queueDepth,0});
@@ -2672,7 +2686,21 @@ void Panel::submit(int token,bool best,Clip clip){
             if(!gWords.isEmpty()) whisperHint=gWords.join(", ");
         }
         auto en=ctx.engine.recognize(clip.pcm,clip.final,whisperHint);
-        if(en.isEmpty() || jobs.current()!=token)return;
+        if(jobs.current()!=token)return;
+        if(en.isEmpty()){
+            if(clip.final){
+                deliver(token,[this,sid,ep,segment=clip.segment,rev=clip.revision,startMs,sRev]{
+                    SubtitleEvent ev;
+                    ev.sessionId=sid;ev.sourceId="audio";ev.mediaId="wasapi";ev.epoch=ep;
+                    ev.unitId=segment;ev.revision=rev;ev.stage=SubtitleStage::Clear;
+                    ev.sourceKind=SubtitleSourceKind::Audio;ev.clockKind=SubtitleClockKind::MonotonicSample;
+                    ev.startMs=startMs;ev.readyMonoMs=steadyMonoMs();ev.historyRevision=subState.currentHistoryRevision();ev.settingsRev=sRev;
+                    const auto r=subState.ingest(ev,ev.readyMonoMs);
+                    if(r.displayChanged && floating && mode==Video) floating->applyDisplayState(subState.display());
+                });
+            }
+            return;
+        }
         QString prevEnForLlm,prevZhForLlm;
         if(clip.final){
             prevEnForLlm=ctx.lastFinalEn;
