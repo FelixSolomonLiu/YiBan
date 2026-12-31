@@ -1,12 +1,22 @@
 <p align="center"><img src="assets/logo.png" width="76" alt="译伴图标"></p>
 
-<h1 align="center">译伴 · YiBan 2.6.6</h1>
+<h1 align="center">译伴 · YiBan 3.0.0</h1>
 
-<p align="center">C++20 原生 Windows 应用。纯本地双引擎同频英中翻译：多站网页字幕 0 延迟整轨预译 + NVIDIA GPU 加速音频流式 + 本地 Qwen2.5（1.5B / 3B）。</p>
+<p align="center">C++20 原生 Windows 应用。统一字幕状态机 + 16 项真实同步配置 + 协议 2 多站整轨预译扩展 + Media Foundation 本地播放器/预解码 + 可控直播 <code>YLV1</code> 音画同步 + 可选本地 Qwen2.5（按需启动自动休眠）。</p>
 
 <p align="center"><a href="https://github.com/FelixSolomonLiu/YiBan/releases/latest"><strong>下载 Windows x64 版</strong></a>　·　<a href="#从源码构建">从源码构建</a>　·　<a href="https://github.com/FelixSolomonLiu/YiBan/issues">反馈问题</a></p>
 
 <p align="center"><img src="docs/main.png" width="550" alt="视频声音模式的主界面与字幕样式预览"></p>
+
+## 3.0.0 新特性与架构升级
+
+- **统一字幕状态机（`src/subtitle_state.{h,cpp}`）**：基于 `sessionId / sourceId / mediaId / epoch / unitId / revision / stage` 严格单调防乱序，实时语音开口即滚动次行（`BEGIN`），迟到旧句定稿仅修正次行与历史；逐词独立计数的 `KeyTokenGuard` 抑制未确认的否定/数字/时间抖动；历史删除与清空具备防复活守卫。
+- **16 项真实同步配置与预设（`src/sync_config.{h,cpp}`）**：主面板常驻「自动 / 仅网页 / 仅文件 / 仅声音」来源与「跟读优先 / 均衡 / 稳定优先 / 自定义」预设，设置页新增「同步与预设」完整面板；支持 `sync/schema=1` 幂等迁移与 `.pre-sync-v1.bak` 自动备份；「本次会议」会话开关强制零缓冲零等待而不污染偏好。
+- **仅定稿防卡死**：VAD 丢弃短噪声段时发出 `Clip::isCancel`，Whisper 返回空文本时发出 `Clear`，`finalOnly` 模式下保留上一句定稿不再长时间卡在「等待句末定稿…」。
+- **协议 2 网页扩展（`extension/` `3.0.0`）**：`/health` 能力协商、`/state` 心跳、带 `sourceId/epoch` 的 `/clear`、快慢分离路由 `/translate-fast` 与 `/translate-batch`，DOM 返回重读消除过期字幕，单次时间轴偏移与 `preparedSec` 实时诊断；扩展支持可选站点授权 (`optional_host_permissions`)。
+- **本地视频播放器与滚动预解码（`src/media_player.{h,cpp}`）**：Windows 原生 Media Foundation `IMFMediaEngine` 播放器支持 SRT/WebVTT 自动关联、倍速与偏移暂停即刷；无字幕 MP4 通过 `IMFSourceReader` 独立预解码 16 kHz PCM（实测 `179–191×` 实时速度）；含单次 `MFStartup()`、关窗释放解码器与损坏文件头预检（彻底消除 `mfreadwrite.dll` 句柄泄漏）。
+- **可控直播音画同步（`src/live_sync.{h,cpp}`）**：本机 `127.0.0.1:18435` `YLV1` TCP 接收端支持固定/自适应缓冲、共享模式 WASAPI 线性插值音频输出与 `tools/live_sender_ffmpeg.py` 推流脚本；修复停止/重连时的重入空指针崩溃。
+- **内存与工程优化**：`local_llm` 改为按需懒启动 + 5 分钟空闲自动休眠回收内存（避免常驻占用 ~3.8 GB）；`bridgeJobs` / `bridgeFastJobs` 支持更短空闲卸载（45–60s）；打包脚本补齐 `qsvg.dll`；核心弹窗逻辑从 `session.cpp` 拆分以降低维护风险。
 
 ## 原生版架构
 

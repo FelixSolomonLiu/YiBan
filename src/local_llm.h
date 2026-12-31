@@ -22,8 +22,11 @@ class LocalLlmServer {
     std::atomic<bool> readyFlag=false;
     std::atomic<bool> warmedFlag=false;
     std::atomic<qint64> backoffUntilMs=0;
+    std::atomic<qint64> lastActivityMs=0;
+    qint64 idleSleepMs=300000; // Auto-sleep llama-server after 5 min idle to reclaim ~2.3 GB RAM.
     std::jthread monitor;
     void cleanupIfExited() const;
+    void stopProcessLocked();
     void startMonitor();
 public:
     LocalLlmServer()=default;
@@ -39,6 +42,8 @@ public:
 
     void setPreferredModel(const QString& fileName);
     QString getPreferredModel() const;
+    void setIdleSleepSeconds(int sec) { idleSleepMs = qint64(std::max(30, sec)) * 1000; }
+    void touchActivity();
     bool start(quint16 port=18433);
     void stop();
     bool isRunning() const;

@@ -45,12 +45,13 @@ private:
     std::atomic<uint64_t> droppedDrafts=0;
     std::atomic<uint64_t> overloadEvents=0;
     std::atomic<qint64> lastQueueWaitMs=0;
+    int idleUnloadSec=300;
     bool closing=false;
     Failure error;
     std::jthread thread;
     void process();
 public:
-    explicit Jobs(Failure failure);
+    explicit Jobs(Failure failure, int idleUnloadSeconds=300);
     ~Jobs();
     int cancel();
     int current() const {return epoch.load();}

@@ -114,12 +114,35 @@ bool LocalLlmServer::probeReady(){
     readyFlag.store(ok,std::memory_order_relaxed);
     return ok;
 }
+void LocalLlmServer::touchActivity(){
+    lastActivityMs.store(QDateTime::currentMSecsSinceEpoch(),std::memory_order_relaxed);
+}
+void LocalLlmServer::stopProcessLocked(){
+    readyFlag.store(false,std::memory_order_relaxed);
+    warmedFlag.store(false,std::memory_order_relaxed);
+    if(process){
+        TerminateProcess(process,0);
+        WaitForSingleObject(process,1500);
+        CloseHandle(process);
+        process=nullptr;
+    }
+    if(job){
+        CloseHandle(job);
+        job=nullptr;
+    }
+}
 void LocalLlmServer::startMonitor(){
     monitor=std::jthread([this](std::stop_token st){
         while(!st.stop_requested()){
             const bool alive=isRunning();
             if(!alive){
                 readyFlag.store(false,std::memory_order_relaxed);
+                break;
+            }
+            const qint64 last=lastActivityMs.load(std::memory_order_relaxed);
+            if(last>0 && (QDateTime::currentMSecsSinceEpoch()-last)>=idleSleepMs){
+                std::lock_guard g(procLock);
+                stopProcessLocked();
                 break;
             }
             if(!inBackoff()){
@@ -151,6 +174,7 @@ bool LocalLlmServer::start(quint16 p){
     activeModel=QFileInfo(model).fileName();
     backoffUntilMs.store(0,std::memory_order_relaxed);
     warmedFlag.store(false,std::memory_order_relaxed);
+    lastActivityMs.store(QDateTime::currentMSecsSinceEpoch(),std::memory_order_relaxed);
 
     if(!job){
         job=CreateJobObjectW(nullptr,nullptr);
@@ -186,17 +210,6 @@ void LocalLlmServer::stop(){
     monitor.request_stop();
     if(monitor.joinable()) monitor.join();
     std::lock_guard g(procLock);
-    readyFlag.store(false,std::memory_order_relaxed);
-    warmedFlag.store(false,std::memory_order_relaxed);
-    if(process){
-        TerminateProcess(process,0);
-        WaitForSingleObject(process,1500);
-        CloseHandle(process);
-        process=nullptr;
-    }
-    if(job){
-        CloseHandle(job);
-        job=nullptr;
-    }
+    stopProcessLocked();
 }
 }

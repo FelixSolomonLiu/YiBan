@@ -3,7 +3,8 @@
 #include <chrono>
 
 namespace yiban {
-Jobs::Jobs(Failure failure):error(std::move(failure)),thread([this]{process();}){}
+Jobs::Jobs(Failure failure, int idleUnloadSeconds)
+    : idleUnloadSec(std::max(10, idleUnloadSeconds)), error(std::move(failure)), thread([this]{process();}){}
 Jobs::~Jobs(){
     {
         std::lock_guard guard(lock);
@@ -100,7 +101,7 @@ void Jobs::process(){
             std::unique_lock guard(lock);
             auto ready=[&]{return closing || !queue.empty();};
             if(!context) wake.wait(guard,ready);
-            else if(!wake.wait_for(guard,std::chrono::seconds(300),ready)){
+            else if(!wake.wait_for(guard,std::chrono::seconds(idleUnloadSec),ready)){
                 guard.unlock();
                 context.reset();
                 continue;

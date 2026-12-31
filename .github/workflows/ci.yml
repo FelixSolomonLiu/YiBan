@@ -1,0 +1,31 @@
+name: YiBan CI
+
+on:
+  push:
+    branches: [ main, feat/yiban-3.0 ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  extension-and-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax check browser extension JS
+        run: |
+          node --check extension/background.js
+          node --check extension/content.js
+          node --check extension/popup.js
+          node -e "JSON.parse(require('fs').readFileSync('extension/manifest.json','utf8'))"
+      - name: Syntax check tools Python scripts
+        run: python3 -m py_compile tools/live_sender_ffmpeg.py
+      - name: Verify consistent 3.0.0 version metadata
+        run: |
+          grep -q 'project(YiBan VERSION 3.0.0' CMakeLists.txt
+          grep -q '"version": "3.0.0"' extension/manifest.json
+          grep -q 'setApplicationVersion("3.0.0")' src/main.cpp
+          grep -q '#define Version "3.0.0"' tools/setup.iss
+          grep -q 'FILEVERSION 3,0,0,0' src/app.rc

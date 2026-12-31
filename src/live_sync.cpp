@@ -66,9 +66,13 @@ struct ControlledLiveWindow::AudioOutImpl {
         if (FAILED(render->GetBuffer(outFrames, &dst)) || !dst) return;
         float* fdst = reinterpret_cast<float*>(dst);
         const double step = 16000.0 / double(mixRate);
+        const size_t lastIdx = pcm.size() - 1;
         for (UINT32 i = 0; i < outFrames; ++i) {
-            const size_t si = std::min(pcm.size() - 1, size_t(i * step));
-            const float v = std::clamp(pcm[si], -1.0f, 1.0f);
+            const double pos = i * step;
+            const size_t i0 = std::min(lastIdx, size_t(pos));
+            const size_t i1 = std::min(lastIdx, i0 + 1);
+            const float frac = float(pos - double(i0));
+            const float v = std::clamp(pcm[i0] + (pcm[i1] - pcm[i0]) * frac, -1.0f, 1.0f);
             for (UINT32 c = 0; c < mixCh; ++c) fdst[i * mixCh + c] = v;
         }
         (void)render->ReleaseBuffer(outFrames, 0);
@@ -249,7 +253,7 @@ ControlledLiveWindow::ControlledLiveWindow(Callbacks cb, QWidget* parent)
     auto* lay = new QVBoxLayout(this);
     lay->setContentsMargins(10, 10, 10, 10);
     lay->setSpacing(6);
-    videoLbl = new QLabel("等待 127.0.0.1 YLV1 实时流输入…", this);
+    videoLbl = new QLabel("等待 127.0.0.1:18435 YLV1 实时流输入…\n（可用 tools/live_sender_ffmpeg.py 推送本地或网络流）", this);
     videoLbl->setAlignment(Qt::AlignCenter);
     videoLbl->setStyleSheet("background:#0b1020;color:#93a1c4;border-radius:10px;");
     videoLbl->setMinimumHeight(260);

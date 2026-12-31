@@ -76,6 +76,18 @@ public:
     }
 };
 
+QString friendlyMfError(HRESULT hr) {
+    const unsigned code = unsigned(hr);
+    switch (code) {
+    case 0xC00D3E84: return "文件格式无效或已损坏 (0xc00d3e84)";
+    case 0xC00D5212: return "系统缺少该视频/音频编码解码器 (0xc00d5212，如 HEVC/VP9/MKV)";
+    case 0xC00D36C4: return "不支持该媒体封装格式 (0xc00d36c4)";
+    case 0x80070002: return "找不到视频文件 (0x80070002)";
+    case 0x80070005: return "无权访问该视频文件 (0x80070005)";
+    default: return QString("无法打开媒体文件 (0x%1)").arg(code, 0, 16);
+    }
+}
+
 QString fmtTime(qint64 ms) {
     if (ms < 0) ms = 0;
     const qint64 sec = ms / 1000;
@@ -171,7 +183,7 @@ void MediaPredecoder::run(std::stop_token st) {
     if (FAILED(hr) || !reader) {
         reader.Reset();
         std::lock_guard<std::mutex> lk(mu);
-        stat.error = QString("无法打开媒体文件 (0x%1)").arg(unsigned(hr), 0, 16);
+        stat.error = friendlyMfError(hr);
         return;
     }
     hr = reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
@@ -347,10 +359,22 @@ LocalMediaWindow::LocalMediaWindow(Callbacks cb, QWidget* parent)
     root->addWidget(videoHost, 1);
 
     auto* bar = new QWidget(this);
-    bar->setStyleSheet("background:#151b32;color:#e6ecff;");
+    bar->setObjectName("playerBar");
+    bar->setStyleSheet(
+        "#playerBar{background:#12172b;border-top:1px solid #263057;color:#e6ecff;}"
+        "QLabel{background:transparent;color:#d5dff8;font-size:12px;}"
+        "QPushButton{background:#594df1;color:white;border:0;border-radius:8px;padding:5px 12px;font-size:12.5px;font-weight:700;}"
+        "QPushButton:hover{background:#6b60f8;}"
+        "QComboBox{background:#1b2240;color:#eef2ff;border:1px solid #303963;border-radius:7px;padding:4px 10px;font-size:12px;}"
+        "QComboBox:hover{border-color:#594df1;}"
+        "QComboBox QAbstractItemView{background:#1b2240;color:#eef2ff;selection-background-color:#594df1;border:1px solid #303963;}"
+        "QSlider{height:18px;background:transparent;border:0;}"
+        "QSlider::groove:horizontal{height:4px;border-radius:2px;background:#2a345c;border:0;}"
+        "QSlider::sub-page:horizontal{height:4px;border-radius:2px;background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #594df1,stop:1 #14b8a6);}"
+        "QSlider::handle:horizontal{width:12px;height:12px;margin:-4px 0;border-radius:6px;background:white;border:2px solid #594df1;}");
     auto* bl = new QVBoxLayout(bar);
-    bl->setContentsMargins(10, 6, 10, 8);
-    bl->setSpacing(4);
+    bl->setContentsMargins(12, 7, 12, 9);
+    bl->setSpacing(6);
 
     seekSlider = new QSlider(Qt::Horizontal, bar);
     seekSlider->setRange(0, 1000);
@@ -453,7 +477,7 @@ bool LocalMediaWindow::openFile(const QString& path, const QString& explicitSubP
     attrs->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
     hr = factory->CreateInstance(0, attrs.Get(), &impl->engine);
     if (FAILED(hr) || !impl->engine) {
-        statusLbl->setText(QString("无法创建播放器 (0x%1)").arg(unsigned(hr), 0, 16));
+        statusLbl->setText(friendlyMfError(hr));
         return false;
     }
     const QString url = QUrl::fromLocalFile(QFileInfo(path).absoluteFilePath()).toString();

@@ -20,10 +20,10 @@ target_link_libraries(native_tests PRIVATE translation psapi)
 add_test(NAME native COMMAND native_tests)
 
 
-add_executable(YiBan WIN32 src/main.cpp src/app.rc src/session.cpp)
+add_executable(YiBan WIN32 src/main.cpp src/app.rc src/session.cpp src/settings_dialog.cpp)
 target_include_directories(YiBan PRIVATE assets)
 target_link_libraries(YiBan PRIVATE translation "${QT}/lib/Qt6EntryPoint.lib" shell32)
-add_executable(desktop_tests tests/desktop_tests.cpp src/session.cpp)
+add_executable(desktop_tests tests/desktop_tests.cpp src/session.cpp src/settings_dialog.cpp)
 target_link_libraries(desktop_tests PRIVATE translation)
 add_executable(yiban3_tests tests/yiban3_acceptance.cpp)
 target_link_libraries(yiban3_tests PRIVATE translation psapi)

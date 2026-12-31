@@ -1,6 +1,6 @@
 ﻿; Build with Inno Setup 6 (Unicode). No elevated privileges are required.
 ; Pass /DLite=1 to build the GitHub-uploadable Lite installer (excludes cuda/ and llm/).
-#define Version "2.6.6"
+#define Version "3.0.0"
 #ifndef Lite
 #define Lite 0
 #endif
@@ -18,7 +18,7 @@ AppPublisher=FelixSolomonLiu
 AppPublisherURL=https://github.com/FelixSolomonLiu/YiBan
 AppSupportURL=https://github.com/FelixSolomonLiu/YiBan/issues
 DefaultDirName={localappdata}\Programs\YiBan2
-DefaultGroupName=译伴 2.6
+DefaultGroupName=译伴 3.0
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

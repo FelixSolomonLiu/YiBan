@@ -69,8 +69,8 @@ QComboBox* combo(QWidget* parent,QRect box,QList<QLabel*>& chevrons){
 Panel::Panel():
     QWidget(nullptr,Qt::Window|Qt::FramelessWindowHint|Qt::WindowMinimizeButtonHint),
     prefs(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/preferences.ini",QSettings::IniFormat),
-    lake("assets/lake.png"),jobs([this](int token,QString text){fail(token,text);}),
-    bridgeJobs([](int,QString){}),bridgeFastJobs([](int,QString){}) {
+    lake("assets/lake.png"),jobs([this](int token,QString text){fail(token,text);},300),
+    bridgeJobs([](int,QString){},60),bridgeFastJobs([](int,QString){},45) {
     setAttribute(Qt::WA_TranslucentBackground);
     setMinimumSize(540,360);
     resize(std::max(540,prefs.value("window/width",608).toInt()),

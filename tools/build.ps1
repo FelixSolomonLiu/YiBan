@@ -42,9 +42,11 @@ foreach($name in @('Core','Gui','Widgets','Svg','Network')){
 function Copy-Runtime([string]$Target){
     [void][IO.Directory]::CreateDirectory($Target)
     foreach($dll in $runtime){Copy-Item -LiteralPath $dll.FullName -Destination $Target -Force}
-    foreach($name in @('platforms\qwindows.dll','imageformats\qico.dll')){
-        [void][IO.Directory]::CreateDirectory((Split-Path "$Target\$name"))
-        Copy-Item -LiteralPath "$deps\Qt\plugins\$name" -Destination "$Target\$name" -Force
+    foreach($name in @('platforms\qwindows.dll','imageformats\qico.dll','imageformats\qsvg.dll')){
+        if(Test-Path "$deps\Qt\plugins\$name"){
+            [void][IO.Directory]::CreateDirectory((Split-Path "$Target\$name"))
+            Copy-Item -LiteralPath "$deps\Qt\plugins\$name" -Destination "$Target\$name" -Force
+        }
     }
     foreach($folder in @("$root\assets","$deps\models","$root\licenses")){
         Copy-Item -LiteralPath $folder -Destination $Target -Recurse -Force

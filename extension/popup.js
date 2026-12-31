@@ -1,6 +1,7 @@
 const statusEl = document.getElementById("status");
 const detailEl = document.getElementById("detail");
 const toggleEl = document.getElementById("toggle");
+const grantSiteBtn = document.getElementById("grantSite");
 const diagBox = document.getElementById("diag");
 const diagMode = document.getElementById("diagMode");
 const diagProg = document.getElementById("diagProg");
@@ -56,5 +57,23 @@ if (chrome.tabs?.query) {
       const pct = d.totalCues ? Math.min(100, Math.round((d.translatedCues * 100) / d.totalCues)) : 0;
       diagBar.style.width = `${pct}%`;
     });
+    if (grantSiteBtn && tab.url && /^https?:\/\//i.test(tab.url) && chrome.permissions) {
+      const origin = new URL(tab.url).origin + "/*";
+      const builtin = /^https:\/\/(www\.|m\.)?(youtube|ted|bilibili|coursera)\./i.test(tab.url);
+      if (!builtin) {
+        chrome.permissions.contains({ origins: [origin] }, (has) => {
+          if (has) return;
+          grantSiteBtn.style.display = "block";
+          grantSiteBtn.onclick = () => {
+            chrome.permissions.request({ origins: [origin] }, (granted) => {
+              if (granted) {
+                grantSiteBtn.textContent = "已授权 · 请刷新页面生效";
+                grantSiteBtn.disabled = true;
+              }
+            });
+          };
+        });
+      }
+    }
   });
 }
